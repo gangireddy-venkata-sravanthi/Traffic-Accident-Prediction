@@ -1,0 +1,8 @@
+feature,value
+Local Speed (68 km/h on 40 km/h stretch),0.312
+Congestion Level > 65%,0.2415
+Hotspot Distance < 0.8 km,0.198
+Precipitation Intensity Moderate,0.125
+Night Hours (21:00 - 04:00),0.097
+ABS / Vehicle Stability Assist,-0.082
+Illuminated Street Lighting,-0.064

@@ -1,0 +1,1543 @@
+/* ============================================================
+   ROADSAFE AI 2.0 ULTRA — CLIENT INTERACTION ENGINE
+   ============================================================ */
+
+let mainMap, routeMap, hotspotMap;
+let userMarker, accuracyCircle, mainHotspotLayer, mainHeatLayer;
+let routeLayers = [];
+let hotspotClusterLayer, hotspotHeatLayer;
+let trendChart, simRadarChart, causeChart, cityChart, severityChart, roadTypeChart;
+
+// Dynamic Traveling Radar & Map Layers
+let radarBeamsEnabled = true;
+let threatRingsEnabled = true;
+let radarBeamLayers = [];
+let threatRingLayers = [];
+let lastSpokenSpotId = null;
+let lastSpeechTime = 0;
+
+// Default start location: Vadlamudi / Vignan University on SH-261
+let currentGPS = {
+  latitude: 16.2340,
+  longitude: 80.5530,
+  accuracy: 12,
+  speed: 12.5,
+  heading: 75,
+  city: "Vadlamudi (SH-261)"
+};
+let voiceAlertEnabled = true;
+let lastRiskAlertLevel = "LOW";
+let routesData = [];
+let allHotspots = [];
+let selectedCity = "Vadlamudi";
+let gpsWatchId = null;
+let isMapDark = true;
+let isSimulatingDrive = false;
+let driveInterval = null;
+let driveStep = 0;
+
+// High-definition road corridor waypoints for realistic dynamic travel simulation along SH-261
+const SH261_CORRIDOR_WAYPOINTS = [
+  { lat: 16.2735, lon: 80.4900, speed: 52, heading: 115, name: "Vejendla Rural Cross" },
+  { lat: 16.2650, lon: 80.5050, speed: 38, heading: 120, name: "Vejendla Railway Crossing" },
+  { lat: 16.2550, lon: 80.5220, speed: 55, heading: 125, name: "Suddapalli Highway Straight" },
+  { lat: 16.2420, lon: 80.5410, speed: 48, heading: 120, name: "Gowdapalem Approach" },
+  { lat: 16.2340, lon: 80.5530, speed: 32, heading: 110, name: "Vignan University / Vadlamudi Cross" },
+  { lat: 16.2290, lon: 80.5650, speed: 42, heading: 105, name: "Vadlamudi Market Junction" },
+  { lat: 16.2240, lon: 80.5820, speed: 35, heading: 95, name: "Tenali Road Canal Bridge" },
+  { lat: 16.2205, lon: 80.6050, speed: 30, heading: 85, name: "Sangam Jagarlamudi S-Curve" },
+  { lat: 16.2280, lon: 80.6280, speed: 50, heading: 70, name: "Angalakuduru Approach" },
+  { lat: 16.2400, lon: 80.6450, speed: 45, heading: 60, name: "Tenali Town Bypass Entrance" }
+];
+
+const CITY_COORDINATES = {
+  "Vadlamudi": [16.2340, 80.5530],
+  "Guntur": [16.3067, 80.4365],
+  "Bangalore": [12.9716, 77.5946],
+  "Hyderabad": [17.3850, 78.4867],
+  "Mumbai": [19.0760, 72.8777],
+  "Pune": [18.5204, 73.8567],
+  "Delhi": [28.6139, 77.2090],
+  "Chennai": [13.0827, 80.2707],
+  "Kolkata": [22.5726, 88.3639],
+  "Chandigarh": [30.7333, 76.7794]
+};
+
+const $ = id => document.getElementById(id);
+const esc = s => String(s ?? "").replace(/[&<>'"]/g, c => ({
+  "&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"
+}[c]));
+
+// ============================================================
+// MAPS INITIALIZATION (100% Free OpenStreetMap - No API Key)
+// ============================================================
+const osmTileUrl = "https://tile.openstreetmap.org/{z}/{x}/{y}.png";
+const tileOptions = {
+  maxZoom: 19,
+  attribution: "&copy; <a href='https://www.openstreetmap.org/copyright'>OpenStreetMap</a> contributors"
+};
+
+function initMaps() {
+  // 1. Main Live Command Map
+  const mapEl = $("map");
+  mapEl.classList.add("map-dark-theme");
+  mainMap = L.map("map", { zoomControl: true }).setView([16.2340, 80.5530], 13);
+  L.tileLayer(osmTileUrl, tileOptions).addTo(mainMap);
+  mainHotspotLayer = L.layerGroup().addTo(mainMap);
+
+  // 2. Safer Route Map
+  const routeEl = $("routeMap");
+  routeEl.classList.add("map-dark-theme");
+  routeMap = L.map("routeMap", { zoomControl: true }).setView([16.2340, 80.5530], 11);
+  L.tileLayer(osmTileUrl, tileOptions).addTo(routeMap);
+
+  // 3. Hotspots Dedicated Map
+  const hotEl = $("hotspotMap");
+  hotEl.classList.add("map-dark-theme");
+  hotspotMap = L.map("hotspotMap", { zoomControl: true }).setView([16.2340, 80.5530], 12);
+  L.tileLayer(osmTileUrl, tileOptions).addTo(hotspotMap);
+  hotspotClusterLayer = L.layerGroup().addTo(hotspotMap);
+}
+
+function riskColor(risk) {
+  const r = String(risk || "").toUpperCase();
+  return r === "CRITICAL" ? "#ff0055" : r === "HIGH" ? "#ef4444" : r === "MEDIUM" || r === "MODERATE" ? "#f59e0b" : "#10b981";
+}
+
+function createPinIcon(risk, isUser = false) {
+  if (isUser) {
+    return L.divIcon({
+      className: "user-live-pin",
+      html: `
+        <div class="user-pulse-wrap">
+          <div class="user-pulse-ring"></div>
+          <div class="user-core-pin">🚗</div>
+        </div>
+      `,
+      iconSize: [44, 44],
+      iconAnchor: [22, 22]
+    });
+  }
+
+  const color = riskColor(risk);
+  const size = 14;
+  return L.divIcon({
+    className: "",
+    html: `<div style="
+      width: ${size}px; height: ${size}px;
+      border-radius: 50%;
+      background: ${color};
+      border: 2px solid #ffffff;
+      box-shadow: 0 0 14px ${color}, 0 0 0 3px ${color}33;
+    "></div>`,
+    iconSize: [size, size],
+    iconAnchor: [size / 2, size / 2]
+  });
+}
+
+function createBlackspotIcon(risk, score) {
+  const color = riskColor(risk);
+  const haloColor = (risk === "CRITICAL") ? "rgba(255, 0, 85, 0.45)" :
+                    (risk === "HIGH") ? "rgba(239, 68, 68, 0.35)" : "rgba(245, 158, 11, 0.3)";
+  return L.divIcon({
+    className: "blackspot-pulse-pin",
+    html: `
+      <div class="blackspot-halo" style="background: ${haloColor}; border: 1.5px solid ${color};"></div>
+      <div class="blackspot-core" style="background: ${color};">⚠️</div>
+    `,
+    iconSize: [32, 32],
+    iconAnchor: [16, 16]
+  });
+}
+
+function toggleMapStyle() {
+  isMapDark = !isMapDark;
+  const elements = [$("map"), $("routeMap"), $("hotspotMap")];
+  elements.forEach(el => {
+    if (!el) return;
+    if (isMapDark) {
+      el.classList.add("map-dark-theme");
+      el.classList.remove("map-street-theme");
+    } else {
+      el.classList.remove("map-dark-theme");
+      el.classList.add("map-street-theme");
+    }
+  });
+  $("toggleMapStyleBtn").textContent = isMapDark ? "🌓 Map: Dark" : "🗺️ Map: Street";
+}
+
+// ============================================================
+// SIMULATED LIVE DRIVING ALONG CORRIDOR
+// ============================================================
+function toggleSimulatedDrive() {
+  isSimulatingDrive = !isSimulatingDrive;
+  const btn = $("simDriveBtn");
+  if (!btn) return;
+
+  if (isSimulatingDrive) {
+    btn.textContent = "⏹️ Stop Driving";
+    btn.classList.add("active");
+    speakAlert("Live simulated vehicle navigation started on SH-261 corridor.");
+
+    let wpIdx = 0;
+    let subProgress = 0;
+
+    driveInterval = setInterval(async () => {
+      subProgress += 0.22;
+      if (subProgress >= 1.0) {
+        subProgress = 0;
+        wpIdx = (wpIdx + 1) % (SH261_CORRIDOR_WAYPOINTS.length - 1);
+      }
+
+      const p1 = SH261_CORRIDOR_WAYPOINTS[wpIdx];
+      const p2 = SH261_CORRIDOR_WAYPOINTS[wpIdx + 1];
+
+      const lat = p1.lat + (p2.lat - p1.lat) * subProgress;
+      const lon = p1.lon + (p2.lon - p1.lon) * subProgress;
+      const speedKmh = Math.round(p1.speed + (p2.speed - p1.speed) * subProgress);
+      const heading = p1.heading || 85;
+
+      currentGPS.latitude = lat;
+      currentGPS.longitude = lon;
+      currentGPS.speed = speedKmh / 3.6;
+      currentGPS.heading = heading;
+
+      updateGPSUI(currentGPS);
+
+      if (userMarker) {
+        userMarker.setLatLng([lat, lon]);
+      }
+      if (accuracyCircle) {
+        accuracyCircle.setLatLng([lat, lon]);
+      }
+      if (mainMap && !mainMap._userMoved) {
+        mainMap.panTo([lat, lon]);
+      }
+
+      // Re-render radar beams and threat buffer circles around the new vehicle coordinates
+      renderThreatRings([lat, lon]);
+      renderRadarBeams([lat, lon], allHotspots);
+
+      // Periodically refresh dashboard data to recalculate live hazard proximities
+      refreshDashboard();
+
+      try {
+        await fetch("/api/location", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            latitude: lat,
+            longitude: lon,
+            speed: currentGPS.speed,
+            heading: currentGPS.heading,
+            accuracy: 12
+          })
+        });
+      } catch (e) {}
+
+    }, 1100);
+
+  } else {
+    clearInterval(driveInterval);
+    btn.textContent = "🚗 Live Drive Sim";
+    btn.classList.remove("active");
+    speakAlert("Simulated driving paused.");
+  }
+}
+
+// ============================================================
+// AUDIO VOICE SYNTHESIS & SIREN
+// ============================================================
+function speakAlert(text) {
+  if (!voiceAlertEnabled || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.rate = 1.05;
+    utterance.pitch = 1.0;
+    utterance.volume = 0.9;
+    window.speechSynthesis.speak(utterance);
+  } catch (e) {
+    console.warn("Speech synthesis error:", e);
+  }
+}
+
+function toggleAudio() {
+  voiceAlertEnabled = !voiceAlertEnabled;
+  $("audioIcon").textContent = voiceAlertEnabled ? "🔊" : "🔇";
+  $("audioLabel").textContent = voiceAlertEnabled ? "Voice Alert: ON" : "Voice Alert: MUTED";
+  $("audioToggleBtn").classList.toggle("active", voiceAlertEnabled);
+  $("hudAudioState").textContent = voiceAlertEnabled ? "ACTIVE" : "MUTED";
+  if (voiceAlertEnabled) {
+    speakAlert("Voice road safety notifications activated.");
+  }
+}
+
+// ============================================================
+// CHARTS INITIALIZATION
+// ============================================================
+function initCharts() {
+  const common = {
+    responsive: true,
+    maintainAspectRatio: false,
+    plugins: { legend: { display: false } }
+  };
+
+  // 1. 24-Hour Trend Chart
+  const ctxTrend = $("trendChart");
+  trendChart = new Chart(ctxTrend, {
+    type: "line",
+    data: {
+      labels: ["00:00","02:00","04:00","06:00","08:00 (Peak)","10:00","12:00","14:00","16:00","18:00 (Peak)","20:00","22:00"],
+      datasets: [{
+        label: "Accident Risk Index %",
+        data: [35.6, 34.1, 35.5, 39.0, 60.8, 61.0, 39.8, 39.4, 38.0, 61.3, 39.1, 38.3],
+        borderColor: "#00f2fe",
+        backgroundColor: "rgba(0, 242, 254, 0.12)",
+        fill: true,
+        tension: 0.38,
+        borderWidth: 2.5,
+        pointBackgroundColor: function(ctx) {
+          const val = ctx.raw;
+          return val >= 60 ? "#ef4444" : "#00f2fe";
+        },
+        pointRadius: 4,
+        pointHoverRadius: 6
+      }]
+    },
+    options: {
+      ...common,
+      scales: {
+        x: { ticks: { color: "#849bbb", font: { size: 9 } }, grid: { display: false } },
+        y: { min: 20, max: 80, ticks: { color: "#849bbb", callback: v => v + "%" }, grid: { color: "rgba(255,255,255,0.05)" } }
+      }
+    }
+  });
+
+  // 2. What-If Simulator Radar Chart
+  const ctxRadar = $("simRadarChart");
+  simRadarChart = new Chart(ctxRadar, {
+    type: "radar",
+    data: {
+      labels: ["Speed", "Weather", "Low Visibility", "Traffic", "Surface", "Fatigue / Time"],
+      datasets: [{
+        label: "Simulated Hazard Contribution",
+        data: [85, 60, 70, 75, 65, 75],
+        backgroundColor: "rgba(239, 68, 68, 0.25)",
+        borderColor: "#ef4444",
+        borderWidth: 2,
+        pointBackgroundColor: "#ff0055",
+        pointRadius: 4
+      }]
+    },
+    options: {
+      ...common,
+      scales: {
+        r: {
+          min: 0,
+          max: 100,
+          ticks: { display: false, stepSize: 25 },
+          grid: { color: "rgba(255, 255, 255, 0.08)" },
+          angleLines: { color: "rgba(255, 255, 255, 0.1)" },
+          pointLabels: { color: "#cbd5e1", font: { size: 10, weight: "bold" } }
+        }
+      }
+    }
+  });
+
+  // 3. Analytics Charts
+  initMacroAnalyticsCharts();
+}
+
+function initMacroAnalyticsCharts() {
+  const fontColor = "#94a3b8";
+
+  // Cause Donut
+  causeChart = new Chart($("causeChart"), {
+    type: "doughnut",
+    data: {
+      labels: ["Distraction", "Overspeeding", "Weather", "Drunk Driving", "Poor Road"],
+      datasets: [{
+        data: [4026, 4025, 3997, 3978, 3974],
+        backgroundColor: ["#f59e0b", "#ef4444", "#06b6d4", "#ec4899", "#8b5cf6"],
+        borderWidth: 2,
+        borderColor: "#091322"
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: {
+        legend: { position: "right", labels: { color: fontColor, font: { size: 9 }, boxWidth: 12 } }
+      }
+    }
+  });
+
+  // City Comparison Bar
+  cityChart = new Chart($("cityChart"), {
+    type: "bar",
+    data: {
+      labels: ["Bangalore", "Mumbai", "Delhi", "Pune", "Chennai", "Hyderabad", "Kolkata", "Chandigarh"],
+      datasets: [{
+        label: "Accidents",
+        data: [2438, 2492, 2433, 2517, 2575, 2409, 2559, 2577],
+        backgroundColor: "#00f2fe",
+        borderRadius: 5
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: fontColor, font: { size: 8 } }, grid: { display: false } },
+        y: { ticks: { color: fontColor }, grid: { color: "rgba(255,255,255,0.05)" } }
+      }
+    }
+  });
+
+  // Severity Donut
+  severityChart = new Chart($("severityChart"), {
+    type: "pie",
+    data: {
+      labels: ["Minor (48.2%)", "Major (32.6%)", "Fatal (19.2%)"],
+      datasets: [{
+        data: [48.2, 32.6, 19.2],
+        backgroundColor: ["#10b981", "#f59e0b", "#ef4444"],
+        borderColor: "#091322"
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { position: "right", labels: { color: fontColor, font: { size: 9 }, boxWidth: 12 } } }
+    }
+  });
+
+  // Road Type Bar
+  roadTypeChart = new Chart($("roadTypeChart"), {
+    type: "bar",
+    data: {
+      labels: ["National / State Highway", "Urban City Arterials"],
+      datasets: [{
+        label: "% Share",
+        data: [54, 46],
+        backgroundColor: ["#3b82f6", "#8b5cf6"],
+        borderRadius: 6
+      }]
+    },
+    options: {
+      responsive: true, maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: fontColor }, grid: { display: false } },
+        y: { max: 100, ticks: { color: fontColor, callback: v => v + "%" }, grid: { color: "rgba(255,255,255,0.05)" } }
+      }
+    }
+  });
+}
+
+// ============================================================
+// SIMULATOR LOGIC
+// ============================================================
+let simDebounceTimer = null;
+
+function setupSimulator() {
+  const inputs = ["simSpeed", "simWeather", "simVis", "simCong", "simSurface", "simHour", "simRoadType", "simVeh"];
+  inputs.forEach(id => {
+    const el = $(id);
+    if (!el) return;
+    el.addEventListener("input", () => {
+      updateSimulatorLabels();
+      clearTimeout(simDebounceTimer);
+      simDebounceTimer = setTimeout(runSimulation, 150);
+    });
+  });
+
+  // Scenario Presets
+  document.querySelectorAll(".preset-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      applyPreset(btn.dataset.preset);
+    });
+  });
+}
+
+function updateSimulatorLabels() {
+  const speed = $("simSpeed").value;
+  const weather = $("simWeather").value;
+  const vis = $("simVis").value;
+  const cong = $("simCong").value;
+  const surface = $("simSurface").value;
+  const hour = parseInt($("simHour").value);
+
+  $("simSpeedVal").textContent = `${speed} km/h`;
+  $("simWeatherVal").textContent = $("simWeather").options[$("simWeather").selectedIndex].text;
+  $("simVisVal").textContent = `${vis} km`;
+  $("simCongVal").textContent = `${cong}%`;
+  $("simSurfaceVal").textContent = $("simSurface").options[$("simSurface").selectedIndex].text;
+
+  const timePeriod = (hour >= 8 && hour <= 10) ? "(Morning Peak)" : (hour >= 17 && hour <= 20) ? "(Evening Peak)" : (hour >= 0 && hour <= 4) ? "(Late Night Fatigue)" : "(Off-Peak)";
+  $("simHourVal").textContent = `${String(hour).padStart(2, "0")}:00 hrs ${timePeriod}`;
+  $("simRoadTypeVal").textContent = $("simRoadType").options[$("simRoadType").selectedIndex].text;
+  $("simVehVal").textContent = $("simVeh").options[$("simVeh").selectedIndex].text;
+}
+
+function applyPreset(preset) {
+  if (preset === "monsoon") {
+    $("simSpeed").value = 85;
+    $("simWeather").value = "heavy_rain";
+    $("simVis").value = 1.5;
+    $("simCong").value = 65;
+    $("simSurface").value = "wet";
+    $("simHour").value = 21;
+    $("simRoadType").value = "highway";
+    $("simVeh").value = "car";
+  } else if (preset === "rush") {
+    $("simSpeed").value = 55;
+    $("simWeather").value = "clear";
+    $("simVis").value = 6.0;
+    $("simCong").value = 95;
+    $("simSurface").value = "dry";
+    $("simHour").value = 18;
+    $("simRoadType").value = "urban";
+    $("simVeh").value = "car";
+  } else if (preset === "fog") {
+    $("simSpeed").value = 75;
+    $("simWeather").value = "fog";
+    $("simVis").value = 0.8;
+    $("simCong").value = 40;
+    $("simSurface").value = "slippery";
+    $("simHour").value = 5;
+    $("simRoadType").value = "expressway";
+    $("simVeh").value = "car";
+  } else if (preset === "clear") {
+    $("simSpeed").value = 60;
+    $("simWeather").value = "clear";
+    $("simVis").value = 12.0;
+    $("simCong").value = 20;
+    $("simSurface").value = "dry";
+    $("simHour").value = 11;
+    $("simRoadType").value = "highway";
+    $("simVeh").value = "car";
+  } else if (preset === "night") {
+    $("simSpeed").value = 100;
+    $("simWeather").value = "clear";
+    $("simVis").value = 4.0;
+    $("simCong").value = 15;
+    $("simSurface").value = "dry";
+    $("simHour").value = 2;
+    $("simRoadType").value = "highway";
+    $("simVeh").value = "heavy";
+  }
+  updateSimulatorLabels();
+  runSimulation();
+}
+
+async function runSimulation() {
+  const payload = {
+    speed: $("simSpeed").value,
+    weather: $("simWeather").value,
+    visibility: $("simVis").value,
+    congestion: $("simCong").value,
+    road_surface: $("simSurface").value,
+    hour: $("simHour").value,
+    road_type: $("simRoadType").value,
+    vehicle_type: $("simVeh").value
+  };
+
+  try {
+    const res = await fetch("/api/simulate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload)
+    });
+    if (!res.ok) throw new Error(res.status);
+    const data = await res.json();
+
+    // Update UI
+    $("simScore").textContent = `${data.score.toFixed(1)}%`;
+    $("simRiskClass").textContent = `${data.risk_level} THREAT`;
+    $("simRiskBadge").textContent = `${data.risk_level} RISK`;
+    $("simRiskBadge").style.background = riskColor(data.risk_level);
+
+    $("simLowProb").textContent = `${data.probabilities.low.toFixed(1)}%`;
+    $("simMedProb").textContent = `${data.probabilities.medium.toFixed(1)}%`;
+    $("simHighProb").textContent = `${data.probabilities.high.toFixed(1)}%`;
+
+    $("simLowBar").style.width = `${data.probabilities.low}%`;
+    $("simMedBar").style.width = `${data.probabilities.medium}%`;
+    $("simHighBar").style.width = `${data.probabilities.high}%`;
+
+    // Radar Chart update
+    if (simRadarChart && data.radar) {
+      simRadarChart.data.datasets[0].data = [
+        data.radar.speed,
+        data.radar.weather,
+        data.radar.visibility,
+        data.radar.traffic,
+        data.radar.surface,
+        data.radar.time_fatigue
+      ];
+      simRadarChart.data.datasets[0].borderColor = riskColor(data.risk_level);
+      simRadarChart.update();
+    }
+
+    // Drivers
+    const driversList = (data.primary_drivers || []).map(d => `<li>${esc(d)}</li>`).join("");
+    $("simDriversList").innerHTML = driversList;
+
+    // Counterfactual
+    if (data.counterfactual) {
+      $("simCounterfactualBox").style.display = "block";
+      $("simCfAction").textContent = data.counterfactual.action;
+      $("simCfBenefit").textContent = `Lowers accident probability by ${data.counterfactual.risk_reduction_percent}%, transitioning your safety state to ${data.counterfactual.target_risk}.`;
+    } else {
+      $("simCounterfactualBox").style.display = "none";
+    }
+
+  } catch (e) {
+    console.error("Simulation error:", e);
+  }
+}
+
+// ============================================================
+// SAFER ROUTE AI OPTIMIZER
+// ============================================================
+async function loadRoutes() {
+  try {
+    const res = await fetch("/api/routes");
+    if (!res.ok) return;
+    const json = await res.json();
+    routesData = json.routes || [];
+
+    // Set up corridor pills
+    document.querySelectorAll(".corridor-pill").forEach(pill => {
+      pill.addEventListener("click", () => {
+        document.querySelectorAll(".corridor-pill").forEach(p => p.classList.remove("active"));
+        pill.classList.add("active");
+        renderSelectedCorridor(pill.dataset.id);
+      });
+    });
+
+    if (routesData.length) {
+      renderSelectedCorridor(routesData[0].id);
+    }
+  } catch (e) {
+    console.error("Error loading routes:", e);
+  }
+}
+
+function renderSelectedCorridor(corridorId) {
+  const route = routesData.find(r => r.id === corridorId) || routesData[0];
+  if (!route) return;
+
+  // Fastest
+  $("fastestName").textContent = route.fastest.name;
+  $("fastestDist").textContent = `${route.fastest.distance_km} km`;
+  $("fastestTime").textContent = `${Math.floor(route.fastest.duration_min / 60)}h ${route.fastest.duration_min % 60}m`;
+  $("fastestHotspots").textContent = `${route.fastest.hotspot_count} Hotspots`;
+  $("fastestAccidents").textContent = `${route.fastest.accidents_history} Cases`;
+  $("fastestRiskBadge").textContent = `${route.fastest.risk_level} RISK (${route.fastest.risk_score}%)`;
+  $("fastestRiskBadge").style.background = riskColor(route.fastest.risk_level);
+  $("fastestCaution").textContent = `⚠️ ${route.fastest.caution}`;
+
+  // Safest
+  $("safestName").textContent = route.safest.name;
+  $("safestDist").textContent = `${route.safest.distance_km} km`;
+  $("safestTime").textContent = `${Math.floor(route.safest.duration_min / 60)}h ${route.safest.duration_min % 60}m`;
+  $("safestHotspots").textContent = `${route.safest.hotspot_count} Hotspots`;
+  $("safestAccidents").textContent = `${route.safest.accidents_history} Cases`;
+  $("safestRiskBadge").textContent = `${route.safest.risk_level} RISK (${route.safest.risk_score}%)`;
+  $("safestRiskBadge").style.background = riskColor(route.safest.risk_level);
+  $("safestBenefit").textContent = `🛡️ ${route.safest.benefit}`;
+
+  const delta = Math.round(route.fastest.risk_score - route.safest.risk_score);
+  $("routeDeltaBadge").textContent = `+${delta}% SAFER ALTERNATIVE`;
+
+  // Draw on Route Map
+  renderRouteOnMap(route);
+}
+
+function renderRouteOnMap(route) {
+  if (!routeMap) return;
+
+  // Clear previous layers
+  routeLayers.forEach(l => routeMap.removeLayer(l));
+  routeLayers = [];
+
+  const fastestPts = route.fastest.waypoints;
+  const safestPts = route.safest.waypoints;
+
+  // Fastest Polyline (Red)
+  const polyFastest = L.polyline(fastestPts, {
+    color: "#ef4444",
+    weight: 5,
+    opacity: 0.85,
+    dashArray: "8, 6"
+  }).addTo(routeMap);
+  polyFastest.bindPopup(`<b>${route.fastest.name}</b><br>Risk: ${route.fastest.risk_score}% (${route.fastest.risk_level})`);
+  routeLayers.push(polyFastest);
+
+  // Safest Polyline (Green)
+  const polySafest = L.polyline(safestPts, {
+    color: "#10b981",
+    weight: 6,
+    opacity: 0.95
+  }).addTo(routeMap);
+  polySafest.bindPopup(`<b>${route.safest.name}</b><br>AI Recommended Safest Route<br>Risk: ${route.safest.risk_score}%`);
+  routeLayers.push(polySafest);
+
+  // Origin and Destination markers
+  const startPt = fastestPts[0];
+  const endPt = fastestPts[fastestPts.length - 1];
+
+  const mStart = L.marker(startPt, { icon: createPinIcon("LOW", false) }).addTo(routeMap);
+  mStart.bindPopup(`<b>START:</b> ${route.origin}`);
+  routeLayers.push(mStart);
+
+  const mEnd = L.marker(endPt, { icon: createPinIcon("LOW", false) }).addTo(routeMap);
+  mEnd.bindPopup(`<b>DESTINATION:</b> ${route.destination}`);
+  routeLayers.push(mEnd);
+
+  // Fit bounds
+  const allPts = [...fastestPts, ...safestPts];
+  routeMap.fitBounds(allPts, { padding: [40, 40] });
+}
+
+// ============================================================
+// DYNAMIC RADAR BEAMS & THREAT BUFFER RINGS
+// ============================================================
+function renderThreatRings(userPos) {
+  threatRingLayers.forEach(l => mainMap.removeLayer(l));
+  threatRingLayers = [];
+  if (!threatRingsEnabled || !userPos || !mainMap) return;
+
+  // 500m Immediate Hazard Zone
+  const ring500 = L.circle(userPos, {
+    radius: 500,
+    color: "#ff0055",
+    fillColor: "#ff0055",
+    fillOpacity: 0.12,
+    weight: 2,
+    dashArray: "6, 6"
+  }).addTo(mainMap);
+  ring500.bindTooltip("🚨 500m IMMEDIATE IMPACT DANGER BUFFER", { sticky: true });
+  threatRingLayers.push(ring500);
+
+  // 1500m Pre-Warning Caution Zone
+  const ring1500 = L.circle(userPos, {
+    radius: 1500,
+    color: "#f59e0b",
+    fillColor: "#f59e0b",
+    fillOpacity: 0.05,
+    weight: 1.5,
+    dashArray: "8, 6"
+  }).addTo(mainMap);
+  ring1500.bindTooltip("⚠️ 1500m DEFENSIVE PRE-WARNING BUFFER", { sticky: true });
+  threatRingLayers.push(ring1500);
+}
+
+function renderRadarBeams(userPos, upcomingSpots) {
+  radarBeamLayers.forEach(l => mainMap.removeLayer(l));
+  radarBeamLayers = [];
+  if (!radarBeamsEnabled || !userPos || !mainMap || !upcomingSpots || !upcomingSpots.length) return;
+
+  upcomingSpots.slice(0, 3).forEach((spot, idx) => {
+    const spotPos = [spot.latitude, spot.longitude];
+    const color = idx === 0 ? "#ff0055" : idx === 1 ? "#00f2fe" : "#f59e0b";
+    const distM = spot.distance_m != null ? spot.distance_m : (spot.distance_km ? Math.round(spot.distance_km * 1000) : null);
+    const distLabel = distM != null ? (distM < 1000 ? `${distM}m` : `${spot.distance_km}km`) : "";
+
+    const beam = L.polyline([userPos, spotPos], {
+      color: color,
+      weight: idx === 0 ? 3 : 2,
+      opacity: idx === 0 ? 0.9 : 0.65,
+      dashArray: "8, 6"
+    }).addTo(mainMap);
+
+    beam.bindTooltip(`📡 Hazard Beam #${idx + 1}: ${esc(spot.name || "Blackspot")} ${distLabel ? `(${distLabel})` : ""}`, {
+      permanent: false,
+      sticky: true
+    });
+    radarBeamLayers.push(beam);
+  });
+}
+
+// ============================================================
+// TRAVELING HAZARD RADAR HUD
+// ============================================================
+function updateTravelingRadarHUD(radar, hotspots) {
+  if (!radar && (!hotspots || !hotspots.length)) return;
+  const closest = (radar && radar.closest_blackspot) || (hotspots && hotspots[0]);
+  const upcoming = (radar && radar.upcoming_blackspots) || (hotspots ? hotspots.slice(0, 5) : []);
+
+  if ($("radarTotalSpotsCount")) {
+    $("radarTotalSpotsCount").textContent = `${hotspots ? hotspots.length : 0} Blackspots in Radius`;
+  }
+
+  if (closest) {
+    const distM = closest.distance_m != null ? closest.distance_m : (closest.distance_km ? Math.round(closest.distance_km * 1000) : 380);
+    const isUnder500 = distM <= 500;
+    const isUnder1500 = distM <= 1500;
+
+    if ($("radarDistNum")) {
+      $("radarDistNum").textContent = distM < 1000 ? distM : (distM / 1000).toFixed(2);
+    }
+    if ($("radarDistUnit")) {
+      $("radarDistUnit").textContent = distM < 1000 ? "METERS AHEAD" : "KILOMETERS AHEAD";
+    }
+
+    const liveSpeedKmh = Math.round((currentGPS.speed || 12.5) * 3.6);
+    const estSeconds = Math.max(4, Math.round(distM / Math.max(1, (currentGPS.speed || 12.5))));
+    if ($("radarDistSub")) {
+      $("radarDistSub").textContent = `Est. ~${estSeconds}s impact window at current speed`;
+    }
+
+    // Countdown ring styling
+    const ring = $("radarCountdownRing");
+    if (ring) {
+      if (isUnder500) {
+        ring.classList.add("ring-danger");
+        ring.style.borderColor = "#ff0055";
+      } else if (isUnder1500) {
+        ring.classList.remove("ring-danger");
+        ring.style.borderColor = "#f59e0b";
+      } else {
+        ring.classList.remove("ring-danger");
+        ring.style.borderColor = "#00f2fe";
+      }
+    }
+
+    if ($("radarClock")) {
+      $("radarClock").textContent = `🧭 ${closest.clock_direction || "12 o'clock"}`;
+    }
+    if ($("radarAngle")) {
+      $("radarAngle").textContent = closest.is_ahead ? "Bearing: Directly on Course" : `Course Heading: ${closest.bearing_deg || 85}°`;
+    }
+
+    if ($("radarRiskBadge")) {
+      $("radarRiskBadge").textContent = `${closest.risk || 'CRITICAL'} BLACKSPOT`;
+      $("radarRiskBadge").className = closest.risk === 'CRITICAL' ? 'hazard-tag-critical' : 'badge-status-glow';
+    }
+
+    if ($("radarCrashStat")) {
+      $("radarCrashStat").textContent = `⚠️ ${closest.accident_count || 28} Historic Collisions`;
+    }
+
+    if ($("radarSpotCode")) {
+      $("radarSpotCode").textContent = closest.hotspot_id || `ZONE-AP-${Math.round(distM)}`;
+    }
+
+    if ($("radarSpotTitle")) {
+      $("radarSpotTitle").textContent = closest.name || `${closest.city || 'Regional'} Blackspot`;
+    }
+
+    if ($("radarSpotDesc")) {
+      $("radarSpotDesc").textContent = closest.primary_hazard || "High accident frequency zone with merging traffic, blind turn, and restricted braking sightlines.";
+    }
+
+    const safeSpeed = closest.safe_speed_limit_kmh || 30;
+    if ($("radarSafeSpeed")) $("radarSafeSpeed").textContent = `${safeSpeed} km/h`;
+    if ($("radarCurrentSpeed")) {
+      $("radarCurrentSpeed").textContent = `${liveSpeedKmh} km/h`;
+      $("radarCurrentSpeed").style.color = liveSpeedKmh > safeSpeed ? "#ef4444" : "#10b981";
+    }
+
+    if ($("radarSpeedActionText")) {
+      if (liveSpeedKmh > safeSpeed) {
+        const delta = liveSpeedKmh - safeSpeed;
+        $("radarSpeedActionText").textContent = `REDUCE SPEED BY ${delta} KM/H PRIOR TO BLACKSPOT`;
+      } else {
+        $("radarSpeedActionText").textContent = `SPEED OPTIMAL — MAINTAIN DEFENSIVE POSTURE`;
+      }
+    }
+
+    if ($("radarDefensiveTip")) {
+      $("radarDefensiveTip").textContent = closest.defensive_tip || `Slow down to ${safeSpeed} km/h. Maintain strict lane discipline and scan for cross traffic.`;
+    }
+
+    if ($("radarRoadName")) {
+      $("radarRoadName").textContent = closest.road || `${closest.city || "Urban"} Active Corridor`;
+    }
+
+    if ($("radarThreatBadge")) {
+      const tState = (radar && radar.threat_state) || (isUnder500 ? "CRITICAL THREAT" : isUnder1500 ? "HIGH CAUTION" : "MONITORING");
+      $("radarThreatBadge").textContent = tState;
+      $("radarThreatBadge").style.color = isUnder500 ? "#ff0055" : isUnder1500 ? "#f59e0b" : "#00f2fe";
+    }
+
+    // Voice alert when entering 500m
+    const now = Date.now();
+    if (isUnder500 && voiceAlertEnabled && (lastSpokenSpotId !== closest.name || (now - lastSpeechTime > 18000))) {
+      lastSpokenSpotId = closest.name;
+      lastSpeechTime = now;
+      speakAlert(`Warning: Approaching accident-prone area ${closest.name} in ${distM} meters. Reduce speed to ${safeSpeed} kilometers per hour.`);
+    }
+  }
+
+  // Populate upcoming spots track
+  renderUpcomingTrack(upcoming);
+}
+
+function renderUpcomingTrack(upcoming) {
+  const track = $("upcomingSpotsTrack");
+  if (!track) return;
+
+  if (!upcoming || !upcoming.length) {
+    track.innerHTML = `<div style="grid-column: 1/-1; color:#849bbb; font-size:10px; padding:10px; text-align:center;">No further blackspots detected within 25 km corridor.</div>`;
+    return;
+  }
+
+  track.innerHTML = upcoming.map((spot, i) => {
+    const distM = spot.distance_m != null ? spot.distance_m : (spot.distance_km ? Math.round(spot.distance_km * 1000) : 0);
+    const distStr = distM < 1000 ? `${distM}m` : `${spot.distance_km || (distM / 1000).toFixed(1)}km`;
+    const riskCls = String(spot.risk || "medium").toLowerCase();
+
+    return `
+      <div class="upcoming-spot-card ${i === 0 ? 'active-target' : ''}" onclick="focusOnSpot(${spot.latitude}, ${spot.longitude})">
+        <div class="usc-head">
+          <span class="usc-dist">${distStr}</span>
+          <span class="usc-risk-pill ${riskCls}">${esc(spot.risk || 'HIGH')}</span>
+        </div>
+        <div class="usc-title" title="${esc(spot.name || 'Blackspot')}">${esc(spot.name || 'Accident Blackspot')}</div>
+        <div class="usc-meta">
+          <span>🧭 ${esc(spot.clock_direction || 'Ahead')}</span>
+          <span>🛡️ ${spot.safe_speed_limit_kmh || 35} km/h safe</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+window.focusOnSpot = function(lat, lon) {
+  if (mainMap) {
+    mainMap.flyTo([lat, lon], 16, { animate: true, duration: 1.2 });
+    mainMap._userMoved = true;
+  }
+};
+
+// ============================================================
+// HOTSPOTS & MAPS RENDERING
+// ============================================================
+function updateHotspotsView(hotspots, centerMap = false) {
+  allHotspots = hotspots || [];
+  $("sideHotCount").textContent = allHotspots.length;
+  $("hotspotCountChip").textContent = `Showing ${allHotspots.length} Hotspots`;
+
+  // 1. Update Main Live Command Map
+  mainHotspotLayer.clearLayers();
+  const bounds = [];
+
+  allHotspots.forEach(h => {
+    const m = L.marker([h.latitude, h.longitude], {
+      icon: createBlackspotIcon(h.risk, h.score)
+    }).addTo(mainHotspotLayer);
+
+    const distM = h.distance_m != null ? h.distance_m : (h.distance_km ? Math.round(h.distance_km * 1000) : null);
+    const distStr = distM != null ? (distM < 1000 ? `${distM}m away` : `${h.distance_km}km away`) : "Active Corridor";
+
+    m.bindPopup(
+      `<div style="font-family: 'Plus Jakarta Sans', sans-serif; min-width: 220px;">
+        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:4px;">
+          <b style="color:${riskColor(h.risk)}; font-size:12px;">💥 ${esc(h.risk)} BLACKSPOT</b>
+          <span style="font-size:10px; font-weight:800; color:#00f2fe;">${distStr}</span>
+        </div>
+        <div style="font-size:13px; font-weight:800; color:#ffffff; margin-bottom:4px;">${esc(h.name || h.city || "Hazard Zone")}</div>
+        <div style="font-size:10px; color:#cbd5e1; margin-bottom:6px;"><b>Hazard:</b> ${esc(h.primary_hazard || "High frequency collision zone")}</div>
+        <div style="font-size:10px; color:#cbd5e1; margin-bottom:4px;"><b>Recorded Crashes:</b> ${h.accident_count || 1} cases · <b>Score:</b> ${Number(h.score).toFixed(1)}/100</div>
+        <div style="font-size:10px; color:#00f2fe; margin-bottom:6px;"><b>Recommended Safe Speed:</b> ≤ ${h.safe_speed_limit_kmh || 35} km/h</div>
+        <div style="font-size:9.5px; color:#94a3b8; background:rgba(0,242,254,0.08); padding:4px 6px; border-radius:4px;">🛡️ ${esc(h.defensive_tip || "Exercise heightened caution.")}</div>
+      </div>`
+    );
+    bounds.push([h.latitude, h.longitude]);
+  });
+
+  // User live location marker
+  if (currentGPS && currentGPS.latitude) {
+    const p = [currentGPS.latitude, currentGPS.longitude];
+    if (!userMarker) {
+      userMarker = L.marker(p, { icon: createPinIcon("USER", true), zIndexOffset: 1000 }).addTo(mainMap);
+    } else {
+      userMarker.setLatLng(p);
+    }
+
+    const liveSpeedKmh = Math.round((currentGPS.speed || 0) * 3.6);
+    userMarker.bindPopup(`
+      <div style="font-family:'Plus Jakarta Sans',sans-serif; padding:4px;">
+        <b style="color:#00f2fe; font-size:13px;">🚗 YOUR LIVE VEHICLE LOCATION</b><br>
+        <b>Coordinates:</b> ${p[0].toFixed(5)}, ${p[1].toFixed(5)}<br>
+        <b>Speed:</b> ${liveSpeedKmh} km/h<br>
+        <b>Heading:</b> ${Math.round(currentGPS.heading || 0)}°<br>
+        <b>Accuracy:</b> ±${Math.round(currentGPS.accuracy || 12)}m
+      </div>
+    `);
+
+    if (!accuracyCircle) {
+      accuracyCircle = L.circle(p, {
+        radius: currentGPS.accuracy || 25,
+        color: "#00f2fe",
+        fillColor: "#00f2fe",
+        fillOpacity: 0.12,
+        weight: 1.5
+      }).addTo(mainMap);
+    } else {
+      accuracyCircle.setLatLng(p).setRadius(currentGPS.accuracy || 25);
+    }
+    bounds.push(p);
+
+    // Render threat rings and radar beams
+    renderThreatRings(p);
+    renderRadarBeams(p, allHotspots);
+  }
+
+  if (centerMap && bounds.length && !mainMap._userMoved) {
+    mainMap.fitBounds(bounds, { padding: [30, 30], maxZoom: 14 });
+  }
+
+  // 2. Update Hotspot Dedicated Map
+  renderHotspotDedicatedMap();
+
+  // 3. Render Hotspot Cards Grid
+  renderHotspotCards(allHotspots);
+}
+
+function renderHotspotDedicatedMap() {
+  if (!hotspotMap) return;
+  hotspotClusterLayer.clearLayers();
+
+  allHotspots.slice(0, 300).forEach(h => {
+    const m = L.circleMarker([h.latitude, h.longitude], {
+      radius: Math.max(5, (h.score / 100) * 12),
+      fillColor: riskColor(h.risk),
+      color: "#ffffff",
+      weight: 1.5,
+      opacity: 0.9,
+      fillOpacity: 0.75
+    }).addTo(hotspotClusterLayer);
+
+    m.bindPopup(`<b>${esc(h.risk)} ACCIDENT HOTSPOT</b><br>Score: ${h.score}/100<br>Accidents: ${h.accident_count}`);
+  });
+}
+
+function renderHotspotCards(hotspots) {
+  const container = $("hotspotsGrid");
+  if (!container) return;
+
+  const topHotspots = hotspots.slice(0, 16);
+  if (!topHotspots.length) {
+    container.innerHTML = `<div style="grid-column: 1/-1; text-align: center; color: #849bbb; padding: 30px;">No hotspots matched this filter.</div>`;
+    return;
+  }
+
+  container.innerHTML = topHotspots.map(h => {
+    const cls = String(h.risk || "medium").toLowerCase();
+    return `
+      <div class="hotspot-mini-card ${cls}">
+        <div class="hot-card-head">
+          <span style="color:${riskColor(h.risk)};">${esc(h.risk)} RISK</span>
+          <span>${esc(h.city || "Urban")}</span>
+        </div>
+        <div class="hot-score">${Number(h.score).toFixed(1)} <small style="font-size:10px; color:#849bbb;">/100</small></div>
+        <div class="hot-meta">
+          <span>Accidents: <b>${h.accident_count || 1}</b></span> · 
+          <span>Severity: <b>${h.severity || 2.0}</b></span><br>
+          <span style="color:#64748b;">${Number(h.latitude).toFixed(4)}, ${Number(h.longitude).toFixed(4)}</span>
+        </div>
+      </div>
+    `;
+  }).join("");
+}
+
+// ============================================================
+// LIVE RISK & TELEMETRY UPDATES
+// ============================================================
+function updateLiveRisk(r, weather, traffic) {
+  const risk = String(r.risk || "UNKNOWN").toUpperCase();
+  const score = Number(r.score || 0);
+  const p = r.probabilities || { low: 10, medium: 20, high: 70 };
+
+  $("riskScore").textContent = `${score.toFixed(1)}%`;
+  $("riskLevel").textContent = risk === "HIGH" || risk === "CRITICAL" ? "HIGH THREAT" : risk === "MEDIUM" ? "MODERATE" : "SAFE / LOW";
+  $("riskLevel").style.color = riskColor(risk);
+
+  // SVG Radial Dial animation
+  const maxOffset = 440;
+  const offset = maxOffset - (score / 100) * maxOffset;
+  const strokeColor = riskColor(risk);
+  $("riskSvgFill").style.strokeDashoffset = Math.max(0, Math.min(440, offset));
+  $("riskSvgFill").style.stroke = strokeColor;
+
+  // Probabilities
+  $("lowProb").textContent = `${Number(p.low || 0).toFixed(1)}%`;
+  $("mediumProb").textContent = `${Number(p.medium || 0).toFixed(1)}%`;
+  $("highProb").textContent = `${Number(p.high || 0).toFixed(1)}%`;
+
+  $("lowBar").style.width = `${p.low || 0}%`;
+  $("mediumBar").style.width = `${p.medium || 0}%`;
+  $("highBar").style.width = `${p.high || 0}%`;
+
+  // Hero Alert Strip
+  const heroStrip = $("heroAlertStrip");
+  if (risk === "HIGH" || risk === "CRITICAL") {
+    heroStrip.classList.remove("safe-strip");
+    $("alertLevelBadge").textContent = "HIGH RISK ALERT";
+    $("alertLevelBadge").className = "badge-high";
+    $("alertMessage").textContent = "Elevated collision probability detected on active corridor. Exercise defensive driving.";
+  } else {
+    heroStrip.classList.add("safe-strip");
+    $("alertLevelBadge").textContent = "CONDITIONS SAFE";
+    $("alertLevelBadge").className = "badge-low";
+    $("alertMessage").textContent = "Road and environmental conditions are within optimal safety thresholds.";
+  }
+
+  // Voice Alert trigger on risk escalation
+  if ((risk === "HIGH" || risk === "CRITICAL") && lastRiskAlertLevel !== risk) {
+    speakAlert("Caution. High accident risk detected on your road segment. Please reduce cruising speed.");
+  }
+  lastRiskAlertLevel = risk;
+
+  // Nearest Hotspot Proximity
+  if (r.nearest_hotspot_km != null) {
+    $("nearestHotspotKm").textContent = `${r.nearest_hotspot_km.toFixed(2)} km`;
+    if (r.nearest_hotspot_km < 1.0) {
+      $("nearestHotspotKm").style.color = "#ff0055";
+      $("alertStrobe").style.background = "#ff0055";
+      if (voiceAlertEnabled && r.nearest_hotspot_km < 0.6) {
+        speakAlert("Warning: Known accident hotspot within 500 meters ahead.");
+      }
+    } else {
+      $("nearestHotspotKm").style.color = "#fca5a5";
+    }
+  } else {
+    $("nearestHotspotKm").textContent = "2.8 km";
+  }
+
+  // Actionable Guidance
+  updateAdvisory(r);
+
+  // HUD Cockpit updates
+  $("hudRiskPercent").textContent = `${Math.round(score)}%`;
+  $("hudRiskText").textContent = risk;
+  $("hudRiskText").style.color = riskColor(risk);
+  $("hudRiskRing").style.background = `conic-gradient(${riskColor(risk)} 0deg ${(score / 100) * 360}deg, #162a45 ${(score / 100) * 360}deg 360deg)`;
+}
+
+function updateAdvisory(r) {
+  const risk = String(r.risk || "").toUpperCase();
+  const reasons = r.reasons || [];
+
+  if (risk === "HIGH" || risk === "CRITICAL") {
+    $("actionTitle").textContent = "⚠️ High Risk Detected on Active Corridor";
+    $("actionList").innerHTML = `
+      <li>Reduce cruising speed by 15-20 km/h below the posted speed limit.</li>
+      <li>Increase following gap to at least 4 seconds to compensate for reaction latency.</li>
+      <li>Maintain strict lane discipline and avoid aggressive overtaking near intersections.</li>
+      <li>Ensure headlights are on low-beam for maximum target visibility.</li>
+    `;
+    $("cfText").textContent = "Reducing vehicle speed by 25 km/h lowers accident risk probability by 38%, safely shifting your status to SAFE / LOW.";
+  } else if (risk === "MEDIUM" || risk === "MODERATE") {
+    $("actionTitle").textContent = "⚠️ Moderate Accident Risk Ahead";
+    $("actionList").innerHTML = `
+      <li>Maintain a steady, controlled pace aligned with surrounding traffic flow.</li>
+      <li>Scan ahead for abrupt braking in high-density merge zones.</li>
+      <li>Stay alert for changing surface moisture and localized visibility drops.</li>
+    `;
+    $("cfText").textContent = "Maintaining a 3-second buffer distance keeps your collision probability below 25%.";
+  } else {
+    $("actionTitle").textContent = "🟢 Road Conditions Comparatively Safe";
+    $("actionList").innerHTML = `
+      <li>Continue defensive cruising within speed limits.</li>
+      <li>Maintain standard 2-3 second vehicle following gap.</li>
+      <li>Keep monitoring real-time hazard notifications.</li>
+    `;
+    $("cfText").textContent = "Operating conditions are optimal. Safe journey ahead.";
+  }
+
+  if (reasons.length) {
+    $("alertFactors").textContent = `Primary live factors: ${reasons.join(" • ")}`;
+  }
+}
+
+function updateConditionsUI(w, t) {
+  if (w) {
+    $("weatherCondition").textContent = w.condition || "Clear";
+    $("temperature").textContent = `${Number(w.temperature || 30).toFixed(1)}°C`;
+    $("humidity").textContent = `${Math.round(w.humidity || 50)}%`;
+    $("visibility").textContent = `${Number(w.visibility || 10).toFixed(1)} km`;
+    $("windSpeed").textContent = `${Number(w.wind_speed || 8).toFixed(1)} km/h`;
+    $("rainfall").textContent = `${Number(w.rainfall || 0).toFixed(1)} mm/h (${w.rainfall > 0 ? "Wet" : "Dry"})`;
+    $("hudWeather").textContent = `${w.condition || "Clear"}, ${Number(w.temperature || 30).toFixed(0)}°C`;
+    $("hudVis").textContent = `${Number(w.visibility || 10).toFixed(1)} km`;
+  }
+
+  if (t) {
+    const cong = Number(t.congestion || 25);
+    $("congestion").textContent = `${cong.toFixed(0)}%`;
+    $("trafficSpeed").textContent = `${Number(t.current_speed || 40).toFixed(0)} km/h`;
+    $("trafficLevel").textContent = cong >= 70 ? "HEAVY GRIDLOCK" : cong >= 40 ? "MODERATE CONGESTION" : "FREE FLOW";
+    $("trafficLevel").style.color = cong >= 70 ? "#ef4444" : cong >= 40 ? "#f59e0b" : "#10b981";
+    $("roadClosure").textContent = t.road_closure ? "ROAD CLOSURE DETECTED" : "NONE REPORTED";
+    $("roadClosure").style.color = t.road_closure ? "#ef4444" : "#10b981";
+    $("hudCong").textContent = `${cong.toFixed(0)}% (${cong >= 50 ? "Heavy" : "Light"})`;
+  }
+}
+
+function updateGPSUI(gps) {
+  if (!gps || !gps.latitude) return;
+  currentGPS = gps;
+
+  $("sosCoords").textContent = `${gps.latitude.toFixed(6)}° N, ${gps.longitude.toFixed(6)}° E`;
+
+  const speedKmh = gps.speed != null ? Math.round(gps.speed * 3.6) : 45;
+  $("vehicleSpeed").innerHTML = `${speedKmh} <span class="unit">km/h</span>`;
+  $("hudSpeed").textContent = speedKmh;
+
+  if (gps.heading != null) {
+    const dirs = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"];
+    const compass = dirs[Math.round(gps.heading / 45) % 8];
+    $("vehicleHeading").textContent = `${Math.round(gps.heading)}° (${compass})`;
+  }
+
+  if (gps.accuracy) {
+    $("vehicleAccuracy").textContent = `±${Math.round(gps.accuracy)} meters`;
+  }
+
+  if (gps.city) {
+    $("roadName").textContent = `${gps.city} Regional Corridor`;
+  }
+}
+
+// ============================================================
+// EXPLAINABLE AI (XAI) RENDERING
+// ============================================================
+function renderXAI(xai) {
+  renderBars("shapBars", xai.shap, true);
+  renderBars("limeBars", xai.lime, false);
+
+  $("shapModeBadge").textContent = xai.shap_real ? "REAL SHAP VALUES" : "ESTIMATED SHAP";
+  $("limeModeBadge").textContent = xai.lime_real ? "REAL LIME LOCAL BOUNDARY" : "ESTIMATED LIME";
+}
+
+function renderBars(containerId, items, isShap) {
+  const container = $(containerId);
+  if (!container) return;
+
+  if (!items || !items.length) {
+    container.innerHTML = `<div style="color:#849bbb; padding: 20px;">No explanation data available.</div>`;
+    return;
+  }
+
+  const maxVal = Math.max(...items.map(x => Math.abs(Number(x.value))), 0.001);
+
+  container.innerHTML = items.slice(0, 8).map(x => {
+    const val = Number(x.value);
+    const width = Math.max(6, (Math.abs(val) / maxVal) * 100);
+    const isPositive = val >= 0;
+    const color = isPositive ? "#ef4444" : "#10b981";
+
+    return `
+      <div class="bar-row">
+        <span class="bar-label" title="${esc(x.description || x.feature)}">${esc(x.feature)}</span>
+        <span class="bar-track">
+          <i class="bar-fill" style="width: ${width}%; background: ${color};"></i>
+        </span>
+        <span class="bar-value" style="color: ${color};">${isPositive ? "+" : ""}${val.toFixed(4)}</span>
+      </div>
+    `;
+  }).join("");
+}
+
+// ============================================================
+// GPS HARDWARE BINDINGS
+// ============================================================
+function enableGPS() {
+  if (!navigator.geolocation) {
+    alert("Geolocation is not supported by your browser.");
+    return;
+  }
+
+  $("gpsBtn").textContent = "📍 Locating...";
+  $("gpsBtn").classList.add("active");
+
+  navigator.geolocation.getCurrentPosition(
+    position => {
+      const c = position.coords;
+      currentGPS = {
+        latitude: c.latitude,
+        longitude: c.longitude,
+        accuracy: c.accuracy,
+        speed: c.speed,
+        heading: c.heading
+      };
+      $("gpsBtn").textContent = "📍 GPS Active";
+      updateGPSUI(currentGPS);
+      if (mainMap) {
+        mainMap.setView([c.latitude, c.longitude], 14);
+        mainMap._userMoved = false;
+      }
+      refreshDashboard();
+      speakAlert("GPS locked. Map centered to your live location.");
+    },
+    err => {
+      console.warn("GPS error:", err.message);
+      $("gpsBtn").textContent = "📍 GPS Permission Denied";
+      alert("GPS permission was denied or unavailable in this browser session. You can click '🚗 Simulate Drive' or pick a city from 'QUICK CITY FOCUS' to experience live road navigation!");
+    },
+    { enableHighAccuracy: true, timeout: 8000 }
+  );
+
+  if (gpsWatchId !== null) navigator.geolocation.clearWatch(gpsWatchId);
+  gpsWatchId = navigator.geolocation.watchPosition(
+    async position => {
+      const c = position.coords;
+      const payload = {
+        latitude: c.latitude,
+        longitude: c.longitude,
+        accuracy: c.accuracy,
+        speed: c.speed,
+        heading: c.heading
+      };
+      try {
+        const res = await fetch("/api/location", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        const d = await res.json();
+        if (d.gps) updateGPSUI(d.gps);
+      } catch (e) {}
+    },
+    err => console.warn(err.message),
+    { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+  );
+}
+
+// ============================================================
+// REFRESH DATA LOOP (With Live Traveling Coordinates)
+// ============================================================
+async function refreshDashboard() {
+  try {
+    const params = new URLSearchParams();
+    if (selectedCity && selectedCity !== "All India" && selectedCity !== "All India (Nationwide)") {
+      params.append("city", selectedCity);
+    }
+    // Always include current GPS coordinates to calculate live distance to accident blackspots
+    if (currentGPS && currentGPS.latitude) {
+      params.append("lat", currentGPS.latitude);
+      params.append("lon", currentGPS.longitude);
+      if (currentGPS.heading != null) params.append("heading", currentGPS.heading);
+      if (currentGPS.speed != null) params.append("speed", currentGPS.speed);
+    }
+    params.append("t", Date.now());
+
+    const res = await fetch(`/api/dashboard?${params.toString()}`, { cache: "no-store" });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const d = await res.json();
+
+    updateLiveRisk(d.live_risk, d.weather, d.traffic);
+    updateConditionsUI(d.weather, d.traffic);
+    updateGPSUI(d.gps);
+    updateHotspotsView(d.hotspots, false);
+    if (d.traveling_hazard_radar) {
+      updateTravelingRadarHUD(d.traveling_hazard_radar, d.hotspots);
+    }
+    renderXAI(d.explainability);
+
+    $("status").textContent = "LIVE";
+    $("topDot").style.background = "#10b981";
+  } catch (e) {
+    console.error("Dashboard refresh error:", e);
+    $("status").textContent = "RECONNECTING";
+    $("topDot").style.background = "#ef4444";
+  }
+}
+
+function focusOnCity(cityName) {
+  selectedCity = cityName;
+  if ($("citySelect")) $("citySelect").value = cityName;
+
+  // Highlight active pill
+  document.querySelectorAll(".city-pill").forEach(p => {
+    p.classList.toggle("active", p.dataset.city === cityName);
+  });
+  document.querySelectorAll(".city-btn").forEach(p => {
+    p.classList.toggle("active", p.dataset.city === cityName);
+  });
+
+  if (CITY_COORDINATES[cityName]) {
+    const coords = CITY_COORDINATES[cityName];
+    currentGPS.latitude = coords[0];
+    currentGPS.longitude = coords[1];
+    currentGPS.city = cityName;
+    updateGPSUI(currentGPS);
+    if (mainMap) {
+      mainMap.setView(coords, 13);
+      mainMap._userMoved = false;
+    }
+  } else if (!cityName) {
+    // All India
+    if (mainMap) {
+      mainMap.setView([20.5937, 78.9629], 5);
+      mainMap._userMoved = false;
+    }
+  }
+
+  refreshDashboard();
+}
+
+// ============================================================
+// DOM READY & TAB NAVIGATION
+// ============================================================
+document.addEventListener("DOMContentLoaded", () => {
+  initMaps();
+  initCharts();
+  setupSimulator();
+  loadRoutes();
+
+  // Navigation Tabs
+  const navBtns = document.querySelectorAll(".nav");
+  const panes = document.querySelectorAll(".tab-pane");
+
+  navBtns.forEach(btn => {
+    btn.addEventListener("click", () => {
+      const targetTab = btn.dataset.tab;
+      navBtns.forEach(b => b.classList.remove("active"));
+      btn.classList.add("active");
+
+      panes.forEach(pane => {
+        pane.classList.remove("active");
+        if (pane.id === `pane-${targetTab}`) {
+          pane.classList.add("active");
+        }
+      });
+
+      // Invalidate map sizes when their containers become visible
+      setTimeout(() => {
+        if (mainMap) mainMap.invalidateSize();
+        if (routeMap) routeMap.invalidateSize();
+        if (hotspotMap) hotspotMap.invalidateSize();
+      }, 100);
+    });
+  });
+
+  // Cockpit HUD Launcher
+  $("hudLaunchBtn").addEventListener("click", () => {
+    document.querySelector('.nav[data-tab="hud"]').click();
+  });
+
+  $("exitHudBtn").addEventListener("click", () => {
+    document.querySelector('.nav[data-tab="live"]').click();
+  });
+
+  $("viewSafetyBtn").addEventListener("click", () => {
+    $("safetyCard").scrollIntoView({ behavior: "smooth" });
+  });
+
+  // Audio Toggle
+  $("audioToggleBtn").addEventListener("click", toggleAudio);
+
+  // GPS Button
+  $("gpsBtn").addEventListener("click", enableGPS);
+
+  // Map Controls: Simulate Drive, Style Toggle, Recenter, Beams, Rings
+  $("simDriveBtn").addEventListener("click", toggleSimulatedDrive);
+  $("toggleMapStyleBtn").addEventListener("click", toggleMapStyle);
+
+  if ($("toggleRadarBeamsBtn")) {
+    $("toggleRadarBeamsBtn").addEventListener("click", () => {
+      radarBeamsEnabled = !radarBeamsEnabled;
+      $("toggleRadarBeamsBtn").classList.toggle("active", radarBeamsEnabled);
+      $("toggleRadarBeamsBtn").textContent = radarBeamsEnabled ? "📡 Beams: ON" : "📡 Beams: OFF";
+      if (currentGPS && currentGPS.latitude) {
+        renderRadarBeams([currentGPS.latitude, currentGPS.longitude], allHotspots);
+      }
+    });
+  }
+
+  if ($("toggleThreatRingsBtn")) {
+    $("toggleThreatRingsBtn").addEventListener("click", () => {
+      threatRingsEnabled = !threatRingsEnabled;
+      $("toggleThreatRingsBtn").classList.toggle("active", threatRingsEnabled);
+      $("toggleThreatRingsBtn").textContent = threatRingsEnabled ? "🛡️ Rings: ON" : "🛡️ Rings: OFF";
+      if (currentGPS && currentGPS.latitude) {
+        renderThreatRings([currentGPS.latitude, currentGPS.longitude]);
+      }
+    });
+  }
+
+  $("recenterBtn").addEventListener("click", () => {
+    if (currentGPS && currentGPS.latitude) {
+      mainMap.setView([currentGPS.latitude, currentGPS.longitude], 14);
+      mainMap._userMoved = false;
+    }
+  });
+
+  // Map Recenter on user interaction
+  mainMap.on("movestart", () => { mainMap._userMoved = true; });
+
+  // Quick City Focus Pills
+  document.querySelectorAll(".city-pill").forEach(pill => {
+    pill.addEventListener("click", () => {
+      focusOnCity(pill.dataset.city);
+    });
+  });
+
+  // City Selector in Topbar
+  $("citySelect").addEventListener("change", e => {
+    focusOnCity(e.target.value);
+  });
+
+  // Hotspot City Filter Buttons
+  document.querySelectorAll(".city-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      focusOnCity(btn.dataset.city);
+    });
+  });
+
+  // Hotspots Heatmap vs Pins Toggle
+  let showHeatmap = false;
+  $("btnShowPins").addEventListener("click", () => {
+    $("btnShowPins").classList.add("active");
+    $("btnShowHeatmap").classList.remove("active");
+    showHeatmap = false;
+    renderHotspotDedicatedMap();
+  });
+
+  $("btnShowHeatmap").addEventListener("click", () => {
+    $("btnShowHeatmap").classList.add("active");
+    $("btnShowPins").classList.remove("active");
+    showHeatmap = true;
+    if (window.L && L.heatLayer && allHotspots.length) {
+      hotspotClusterLayer.clearLayers();
+      const heatPoints = allHotspots.map(h => [h.latitude, h.longitude, (h.score / 100)]);
+      if (hotspotHeatLayer) hotspotMap.removeLayer(hotspotHeatLayer);
+      hotspotHeatLayer = L.heatLayer(heatPoints, { radius: 25, blur: 15, maxZoom: 14 }).addTo(hotspotMap);
+    }
+  });
+
+  // Emergency SOS Modal
+  $("sosHeaderBtn").addEventListener("click", () => {
+    $("sosModal").classList.add("open");
+  });
+
+  $("closeSosBtn").addEventListener("click", () => {
+    $("sosModal").classList.remove("open");
+  });
+
+  $("findHospitalsBtn").addEventListener("click", () => {
+    const lat = currentGPS.latitude || 16.2340;
+    const lon = currentGPS.longitude || 80.5530;
+    window.open(`https://www.google.com/maps/search/emergency+hospitals/@${lat},${lon},13z`, "_blank");
+  });
+
+  // Clocks
+  setInterval(() => {
+    const timeStr = new Date().toLocaleTimeString();
+    $("clock").textContent = timeStr;
+    $("hudClock").textContent = timeStr;
+  }, 1000);
+
+  // Initial load and periodic polling starting at Vadlamudi / SH-261
+  focusOnCity("Vadlamudi");
+  setInterval(refreshDashboard, 3000);
+
+  // Initial simulation run
+  setTimeout(runSimulation, 500);
+});

@@ -1,0 +1,1065 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>RoadSafe AI | Next-Gen Road Accident Risk Intelligence</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body class="theme-dark">
+<div class="app">
+
+<!-- TOPBAR NAVIGATION -->
+<header class="topbar">
+  <div class="brand">
+    <div class="logo">
+      <div class="radar-sweep"></div>
+      <span>🚦</span>
+    </div>
+    <div>
+      <div class="brand-badge">AUTONOMOUS SAFETY OS v2.4</div>
+      <h1>ROADSAFE <span class="gradient-text">AI</span></h1>
+      <p>Real-Time Road Accident Risk Prediction &amp; Spatial Intelligence</p>
+    </div>
+  </div>
+
+  <div class="top-center">
+    <div class="city-selector-wrap">
+      <span class="city-pin">📍</span>
+      <select id="citySelect" class="city-select" aria-label="Select City Region">
+        <option value="">All India (Nationwide)</option>
+        <option value="Vadlamudi">Vadlamudi / Vignan (SH-261 AP)</option>
+        <option value="Guntur">Guntur / Amaravati, AP</option>
+        <option value="Bangalore" selected>Bangalore, Karnataka</option>
+        <option value="Mumbai">Mumbai, Maharashtra</option>
+        <option value="Delhi">Delhi / NCR</option>
+        <option value="Pune">Pune, Maharashtra</option>
+        <option value="Chennai">Chennai, Tamil Nadu</option>
+        <option value="Hyderabad">Hyderabad, Telangana</option>
+        <option value="Kolkata">Kolkata, West Bengal</option>
+        <option value="Chandigarh">Chandigarh, Punjab</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="top-right">
+    <div class="live-pill" id="livePill">
+      <i id="topDot"></i>
+      <span id="status">CONNECTING</span>
+    </div>
+
+    <button class="top-action-btn" id="audioToggleBtn" title="Toggle Voice &amp; Siren Audio Alerts">
+      <span id="audioIcon">🔊</span>
+      <span id="audioLabel">Voice Alert: ON</span>
+    </button>
+
+    <button class="top-action-btn hud-btn" id="hudLaunchBtn" title="Toggle Cockpit Driver HUD Mode">
+      <span>🏎️</span>
+      <span>DRIVER HUD</span>
+    </button>
+
+    <button class="top-action-btn sos-btn" id="sosHeaderBtn" title="Emergency Roadside SOS">
+      <span>🚨</span>
+      <span>SOS</span>
+    </button>
+
+    <div class="clock" id="clock">--:--:--</div>
+    <button class="settings-btn" id="gpsBtn">📍 Enable GPS</button>
+  </div>
+</header>
+
+<!-- MAIN APP LAYOUT -->
+<div class="layout">
+
+<!-- SIDEBAR -->
+<aside class="sidebar">
+  <div class="side-label">INTELLIGENCE PLATFORM</div>
+  <button class="nav active" data-tab="live">
+    <span class="nav-icon">📡</span>
+    <span class="nav-text">Live Command</span>
+    <span class="nav-badge pulse">LIVE</span>
+  </button>
+  <button class="nav" data-tab="simulator">
+    <span class="nav-icon">🔮</span>
+    <span class="nav-text">What-If Simulator</span>
+    <span class="nav-badge new">AI LAB</span>
+  </button>
+  <button class="nav" data-tab="routes">
+    <span class="nav-icon">🧭</span>
+    <span class="nav-text">Safer Route AI</span>
+    <span class="nav-badge">NAV</span>
+  </button>
+  <button class="nav" data-tab="hotspots">
+    <span class="nav-icon">🗺️</span>
+    <span class="nav-text">Hotspots &amp; Map</span>
+    <span class="nav-badge" id="sideHotCount">840</span>
+  </button>
+  <button class="nav" data-tab="explain">
+    <span class="nav-icon">🧠</span>
+    <span class="nav-text">Explainable AI</span>
+    <span class="nav-badge">XAI</span>
+  </button>
+  <button class="nav" data-tab="analytics">
+    <span class="nav-icon">📊</span>
+    <span class="nav-text">Analytics &amp; 24h</span>
+  </button>
+  <button class="nav" data-tab="architecture">
+    <span class="nav-icon">⚙️</span>
+    <span class="nav-text">Neural Pipeline</span>
+  </button>
+  <button class="nav" data-tab="hud">
+    <span class="nav-icon">🏎️</span>
+    <span class="nav-text">Cockpit HUD</span>
+  </button>
+
+  <div class="side-bottom">
+    <div class="system-health">
+      <div class="health-item">
+        <span>GCN SPATIAL</span>
+        <b class="status-ok">● ONLINE</b>
+      </div>
+      <div class="health-item">
+        <span>TRANSFORMER</span>
+        <b class="status-ok">● ACTIVE</b>
+      </div>
+      <div class="health-item">
+        <span>FUSION LAYER</span>
+        <b class="status-ok">● 128-D</b>
+      </div>
+      <div class="health-item">
+        <span>XGBOOST</span>
+        <b class="status-ok">● INFERENCE OK</b>
+      </div>
+    </div>
+    <div class="side-meta">
+      <small>GCN + TRANSFORMER + XGBOOST<br>v2.4 • REAL-TIME EDGE MODEL</small>
+    </div>
+  </div>
+</aside>
+
+<!-- CONTENT WRAPPER -->
+<main class="content">
+
+  <!-- ======================================================== -->
+  <!-- TAB 1: LIVE COMMAND CENTER -->
+  <!-- ======================================================== -->
+  <section class="tab-pane active" id="pane-live">
+    
+    <!-- TOP LIVE BANNER -->
+    <div class="hero-alert-strip" id="heroAlertStrip">
+      <div class="hero-alert-left">
+        <span class="pulse-beacon" id="alertStrobe"></span>
+        <div class="hero-alert-content">
+          <div class="hero-alert-title">
+            <span id="alertLevelBadge" class="badge-high">HIGH RISK ALERT</span>
+            <span id="alertTime">Real-time dynamic risk calculation</span>
+          </div>
+          <div class="hero-alert-msg" id="alertMessage">High accident probability detected on active corridor. Exercise defensive driving.</div>
+          <div class="hero-alert-factors" id="alertFactors">Monitoring live weather, traffic congestion, and nearby accident clusters.</div>
+        </div>
+      </div>
+      <div class="hero-alert-right">
+        <div class="proximity-warning" id="proximityWarningBox">
+          <span class="prox-icon">⚠️</span>
+          <div>
+            <small>NEAREST HOTSPOT</small>
+            <strong id="nearestHotspotKm">— km</strong>
+          </div>
+        </div>
+        <button class="btn-action-primary" id="viewSafetyBtn">VIEW SAFETY PLAN</button>
+      </div>
+    </div>
+
+    <!-- MAIN METRIC SHOWCASE -->
+    <div class="metric-showcase-grid">
+      <!-- RISK GAUGE CARD -->
+      <article class="metric-card risk-card">
+        <div class="card-head">
+          <span class="card-label">CURRENT RISK INDEX</span>
+          <span class="status-chip live-chip" id="riskStatusChip">● LIVE INFERENCE</span>
+        </div>
+        <div class="risk-center-block">
+          <div class="risk-dial-wrap">
+            <svg class="risk-svg" viewBox="0 0 160 160">
+              <circle class="risk-track" cx="80" cy="80" r="70"></circle>
+              <circle class="risk-fill" id="riskSvgFill" cx="80" cy="80" r="70" stroke-dasharray="440" stroke-dashoffset="44"></circle>
+            </svg>
+            <div class="risk-dial-inner">
+              <span class="risk-percent-num" id="riskScore">94.5%</span>
+              <span class="risk-state-text" id="riskLevel">HIGH</span>
+            </div>
+          </div>
+          <div class="risk-prob-breakdown">
+            <div class="prob-row">
+              <div class="prob-label"><span>LOW RISK</span><b id="lowProb">3.9%</b></div>
+              <div class="progress-track"><div class="progress-bar bar-low" id="lowBar" style="width: 4%"></div></div>
+            </div>
+            <div class="prob-row">
+              <div class="prob-label"><span>MODERATE</span><b id="mediumProb">3.4%</b></div>
+              <div class="progress-track"><div class="progress-bar bar-med" id="mediumBar" style="width: 3%"></div></div>
+            </div>
+            <div class="prob-row">
+              <div class="prob-label"><span>HIGH RISK</span><b id="highProb">92.8%</b></div>
+              <div class="progress-track"><div class="progress-bar bar-high" id="highBar" style="width: 93%"></div></div>
+            </div>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span>Model Architecture: <b>GCN + Transformer + XGBoost</b></span>
+          <span class="confidence-tag">99.2% Confidence</span>
+        </div>
+      </article>
+
+      <!-- VEHICLE DYNAMICS -->
+      <article class="metric-card">
+        <div class="card-head">
+          <span class="card-label">VEHICLE TELEMETRY</span>
+          <span class="badge-subtle">GPS ACTIVE</span>
+        </div>
+        <div class="telemetry-big">
+          <strong id="vehicleSpeed">45.0 <span class="unit">km/h</span></strong>
+          <div class="telemetry-sub" id="vehicleSpeedSub">Current Speed (Free-flow: 55 km/h)</div>
+        </div>
+        <div class="telemetry-grid-2">
+          <div class="sub-stat">
+            <span>HEADING / COMPASS</span>
+            <b id="vehicleHeading">85° (East)</b>
+          </div>
+          <div class="sub-stat">
+            <span>ACCURACY</span>
+            <b id="vehicleAccuracy">±15 meters</b>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span>Road Segment: <b id="roadName">Bangalore Urban Corridor</b></span>
+        </div>
+      </article>
+
+      <!-- WEATHER TELEMETRY -->
+      <article class="metric-card">
+        <div class="card-head">
+          <span class="card-label">WEATHER &amp; SIGHT</span>
+          <span class="badge-subtle" id="weatherStateBadge">LIVE SENSOR</span>
+        </div>
+        <div class="telemetry-big">
+          <strong id="weatherCondition">Scattered Clouds</strong>
+          <div class="telemetry-sub"><span id="temperature">32.3°C</span> · <span id="humidity">56%</span> Humidity</div>
+        </div>
+        <div class="telemetry-grid-2">
+          <div class="sub-stat">
+            <span>VISIBILITY SIGHT</span>
+            <b id="visibility">10.0 km (Clear)</b>
+          </div>
+          <div class="sub-stat">
+            <span>WIND VELOCITY</span>
+            <b id="windSpeed">7.7 km/h</b>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span>Precipitation: <b id="rainfall">0.0 mm/h (Dry)</b></span>
+        </div>
+      </article>
+
+      <!-- TRAFFIC TELEMETRY -->
+      <article class="metric-card">
+        <div class="card-head">
+          <span class="card-label">TRAFFIC DYNAMICS</span>
+          <span class="badge-subtle" id="trafficStateBadge">REAL-TIME</span>
+        </div>
+        <div class="telemetry-big">
+          <strong id="trafficLevel">MODERATE</strong>
+          <div class="telemetry-sub"><span id="congestion">25%</span> Corridor Congestion</div>
+        </div>
+        <div class="telemetry-grid-2">
+          <div class="sub-stat">
+            <span>AVERAGE FLOW</span>
+            <b id="trafficSpeed">40 km/h</b>
+          </div>
+          <div class="sub-stat">
+            <span>ROAD CLOSURE</span>
+            <b id="roadClosure">NONE REPORTED</b>
+          </div>
+        </div>
+        <div class="card-foot">
+          <span>Flow Index: <b>78/100 Optimal</b></span>
+        </div>
+      </article>
+    </div>
+
+    <!-- REAL-TIME TRAVELING HAZARD RADAR HUD -->
+    <div class="travel-radar-panel" id="travelRadarPanel">
+      <div class="radar-top-strip">
+        <div class="radar-status-tag">
+          <span class="radar-beacon"></span>
+          <span class="radar-tag-title">LIVE TRAVEL HAZARD RADAR</span>
+          <span class="radar-mode-badge" id="radarModeBadge">ACTIVE SCANNING</span>
+        </div>
+        <div class="radar-telemetry-strip">
+          <div class="r-elem"><span class="r-lbl">ACTIVE CORRIDOR:</span> <strong id="radarRoadName">SH-261 Vadlamudi - Tenali Corridor</strong></div>
+          <div class="r-elem"><span class="r-lbl">RADAR STATUS:</span> <span class="badge-status-glow" id="radarThreatBadge">HIGH THREAT ZONE</span></div>
+          <div class="r-elem"><span class="r-lbl">NEARBY BLACKSPOTS:</span> <strong id="radarTotalSpotsCount">12 Detected</strong></div>
+        </div>
+      </div>
+
+      <!-- CLOSEST HAZARD ALERT CARD -->
+      <div class="closest-hazard-card" id="closestHazardCard">
+        <div class="hazard-countdown-col">
+          <div class="hazard-countdown-ring" id="radarCountdownRing">
+            <span class="dist-big" id="radarDistNum">380</span>
+            <span class="dist-unit" id="radarDistUnit">METERS AHEAD</span>
+            <span class="dist-sub" id="radarDistSub">Est. 28s impact window</span>
+          </div>
+          <div class="hazard-bearing-box" id="radarBearingBox">
+            <span class="bearing-clock" id="radarClock">🧭 12 o'clock</span>
+            <small id="radarAngle">Bearing: Straight Ahead</small>
+          </div>
+        </div>
+
+        <div class="hazard-details-col">
+          <div class="hazard-header-line">
+            <span class="hazard-tag-critical" id="radarRiskBadge">CRITICAL BLACKSPOT</span>
+            <span class="hazard-crash-stat" id="radarCrashStat">⚠️ 34 Historic Collisions</span>
+            <span class="hazard-id-code" id="radarSpotCode">ZONE-AP-SH261-01</span>
+          </div>
+          <h3 class="hazard-spot-name" id="radarSpotTitle">SH-261 Vadlamudi Junction (Vignan Univ Cross)</h3>
+          <p class="hazard-spot-hazard" id="radarSpotDesc">High-speed rural-to-urban transition zone with blind intersection, heavy student pedestrian traffic, and sugarcane tractor turning point.</p>
+          
+          <div class="hazard-speed-advisory">
+            <div class="speed-box-safe">
+              <span>SAFE SPEED LIMIT:</span>
+              <strong id="radarSafeSpeed">30 km/h</strong>
+            </div>
+            <div class="speed-box-current">
+              <span>YOUR LIVE SPEED:</span>
+              <strong id="radarCurrentSpeed">45 km/h</strong>
+            </div>
+            <div class="speed-advisory-action" id="radarSpeedAction">
+              <span class="action-pulse-icon">⚠️</span>
+              <span id="radarSpeedActionText">REDUCE SPEED BY 15 KM/H PRIOR TO INTERSECTION</span>
+            </div>
+          </div>
+
+          <div class="hazard-action-tip" id="radarDefensiveTipBox">
+            <span class="tip-icon">🛡️</span>
+            <span id="radarDefensiveTip">Slow down to 30 km/h. Flash headlights and sound horn before intersection; yield to turning trucks.</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- UPCOMING BLACKSPOTS QUEUE -->
+      <div class="radar-queue-wrap">
+        <div class="queue-header">
+          <span>📍 UPCOMING ACCIDENT-PRONE CORRIDOR BLACKSPOTS (CLICK TO ZOOM):</span>
+          <span class="queue-tip">Dynamically calculated from your live vehicle location</span>
+        </div>
+        <div class="upcoming-spots-track" id="upcomingSpotsTrack">
+          <!-- Dynamically populated via JS -->
+        </div>
+      </div>
+    </div>
+
+    <!-- GEOSPATIAL MAP VIEW -->
+    <div class="map-card">
+      <div class="map-card-header">
+        <div class="map-title-block">
+          <h3>📍 GEOSPATIAL RISK RADAR &amp; BLACKSPOTS</h3>
+          <p>Real-time location, active accident hotspots, and dynamic threat radius</p>
+        </div>
+        <div class="map-controls">
+          <button class="map-btn" id="simDriveBtn" title="Start live simulated drive along SH-261 corridor">🚗 Live Drive Sim</button>
+          <button class="map-btn active" id="toggleRadarBeamsBtn" title="Toggle hazard projection beams">📡 Beams: ON</button>
+          <button class="map-btn active" id="toggleThreatRingsBtn" title="Toggle 500m / 1500m threat buffer rings">🛡️ Rings: ON</button>
+          <button class="map-btn" id="toggleMapStyleBtn" title="Toggle between Dark Cyberpunk and Clean Street map">🌓 Map Style</button>
+          <button class="map-btn" id="mapLayerHeat">🔥 Heatmap</button>
+          <button class="map-btn active" id="mapLayerPins">📍 Pins</button>
+          <button class="map-btn" id="recenterBtn">◎ Recenter</button>
+        </div>
+      </div>
+      <div class="map-city-pills" id="mapCityPills">
+        <span class="pills-label">QUICK CORRIDOR FOCUS:</span>
+        <button class="city-pill active" data-city="Vadlamudi">📍 Vadlamudi (SH-261)</button>
+        <button class="city-pill" data-city="Guntur">Guntur / AP</button>
+        <button class="city-pill" data-city="Bangalore">Bangalore</button>
+        <button class="city-pill" data-city="Hyderabad">Hyderabad</button>
+        <button class="city-pill" data-city="Mumbai">Mumbai</button>
+        <button class="city-pill" data-city="Pune">Pune</button>
+        <button class="city-pill" data-city="Delhi">Delhi</button>
+        <button class="city-pill" data-city="Chennai">Chennai</button>
+        <button class="city-pill" data-city="Kolkata">Kolkata</button>
+        <button class="city-pill" data-city="Chandigarh">Chandigarh</button>
+        <button class="city-pill" data-city="">All India (Nationwide)</button>
+      </div>
+      <div class="map-shell">
+        <div id="map"></div>
+        <div class="map-floating-legend">
+          <span><i class="lg low"></i> LOW RISK</span>
+          <span><i class="lg medium"></i> MODERATE</span>
+          <span><i class="lg high"></i> HIGH RISK</span>
+          <span><i class="lg critical"></i> CRITICAL HOTSPOT</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- 24-HOUR FORECAST & DEFENSIVE ADVISORY -->
+    <div class="two-col-grid">
+      <!-- 24H HOURLY RISK FORECAST -->
+      <article class="glass-panel">
+        <div class="panel-header">
+          <div>
+            <h3>📈 24-HOUR ACCIDENT RISK FORECAST</h3>
+            <p>Predictive temporal risk progression &amp; peak hazard hours</p>
+          </div>
+          <span class="chip-live">TEMPORAL MODEL</span>
+        </div>
+        <div class="chart-container">
+          <canvas id="trendChart"></canvas>
+        </div>
+      </article>
+
+      <!-- DEFENSIVE DRIVING ADVISORY -->
+      <article class="glass-panel" id="safetyCard">
+        <div class="panel-header">
+          <div>
+            <h3>🛡️ ACTIONABLE DEFENSIVE GUIDANCE</h3>
+            <p>AI-synthesized driver recommendations for current scenario</p>
+          </div>
+          <span class="chip-safe" id="advisoryBadge">ACTIVE RECOMMENDATION</span>
+        </div>
+        <div class="action-body">
+          <div class="advisory-title" id="actionTitle">⚠️ High Risk Detected on Corridor</div>
+          <ul class="advisory-bullets" id="actionList">
+            <li>Reduce cruising speed by 15-20 km/h below the posted speed limit.</li>
+            <li>Double your following distance to at least 4 seconds to compensate for reaction lag.</li>
+            <li>Maintain lane discipline and avoid abrupt steering inputs near intersection clusters.</li>
+            <li>Keep headlights on low-beam for maximum visibility to oncoming drivers.</li>
+          </ul>
+          <div class="counterfactual-preview" id="counterfactualBox">
+            <span class="cf-icon">💡</span>
+            <div class="cf-text">
+              <b>AI Counterfactual Insight:</b>
+              <span id="cfText">Reducing speed to 50 km/h lowers accident risk probability by 38%, shifting your status to SAFE.</span>
+            </div>
+          </div>
+        </div>
+      </article>
+    </div>
+
+  </section>
+
+  <!-- ======================================================== -->
+  <!-- TAB 2: INTERACTIVE WHAT-IF SCENARIO SIMULATOR -->
+  <!-- ======================================================== -->
+  <section class="tab-pane" id="pane-simulator">
+    <div class="section-intro">
+      <div class="intro-badge">GROUNDBREAKING INNOVATION</div>
+      <h2>🔮 INTERACTIVE "WHAT-IF" AI SCENARIO SIMULATOR</h2>
+      <p>Adjust environmental, vehicular, road geometry, and temporal parameters in real time to simulate AI model risk predictions.</p>
+    </div>
+
+    <!-- PRESET QUICK BUTTONS -->
+    <div class="preset-strip">
+      <span class="preset-label">SCENARIO PRESETS:</span>
+      <button class="preset-btn" data-preset="monsoon">🌧️ Monsoon Night Torrent</button>
+      <button class="preset-btn" data-preset="rush">🚗 Rush-Hour Highway Gridlock</button>
+      <button class="preset-btn" data-preset="fog">🌫️ Dense Winter Fog Corridor</button>
+      <button class="preset-btn" data-preset="clear">☀️ Clear Daylight Cruise</button>
+      <button class="preset-btn" data-preset="night">🌙 Late Night Fatigue Run</button>
+    </div>
+
+    <div class="simulator-layout">
+      <!-- SLIDERS PANEL -->
+      <div class="sim-controls-card">
+        <h3>🎛️ SIMULATION PARAMETERS</h3>
+
+        <!-- Speed Slider -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span>Vehicle Speed</span>
+            <b id="simSpeedVal">90 km/h</b>
+          </div>
+          <input type="range" class="sim-slider" id="simSpeed" min="20" max="150" step="5" value="90">
+          <div class="slider-marks"><span>20 km/h</span><span>Limit: 60 km/h</span><span>150 km/h</span></div>
+        </div>
+
+        <!-- Weather Select -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span>Weather Condition</span>
+            <b id="simWeatherVal">Rain</b>
+          </div>
+          <select id="simWeather" class="sim-select">
+            <option value="clear">Clear &amp; Sunny</option>
+            <option value="cloudy">Overcast / Cloudy</option>
+            <option value="rain" selected>Moderate Rain</option>
+            <option value="heavy_rain">Torrential Downpour</option>
+            <option value="fog">Dense Fog / Smog</option>
+            <option value="storm">Severe Thunderstorm</option>
+          </select>
+        </div>
+
+        <!-- Visibility Slider -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span>Visibility Distance</span>
+            <b id="simVisVal">2.5 km</b>
+          </div>
+          <input type="range" class="sim-slider" id="simVis" min="0.5" max="15" step="0.5" value="2.5">
+          <div class="slider-marks"><span>0.5 km (Blind)</span><span>5.0 km</span><span>15.0 km (Optimal)</span></div>
+        </div>
+
+        <!-- Congestion Slider -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span>Traffic Congestion Level</span>
+            <b id="simCongVal">70%</b>
+          </div>
+          <input type="range" class="sim-slider" id="simCong" min="0" max="100" step="5" value="70">
+          <div class="slider-marks"><span>0% (Empty)</span><span>50% (Moderate)</span><span>100% (Gridlock)</span></div>
+        </div>
+
+        <!-- Road Surface -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span>Road Surface Condition</span>
+            <b id="simSurfaceVal">Wet</b>
+          </div>
+          <select id="simSurface" class="sim-select">
+            <option value="dry">Dry &amp; High Grip</option>
+            <option value="wet" selected>Wet / Slick</option>
+            <option value="slippery">Slippery / Oil Slicks</option>
+            <option value="potholes">Potholes / Unpaved Road</option>
+          </select>
+        </div>
+
+        <!-- Time of Day -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span>Time of Day (Hour)</span>
+            <b id="simHourVal">19:00 hrs (Evening Peak)</b>
+          </div>
+          <input type="range" class="sim-slider" id="simHour" min="0" max="23" step="1" value="19">
+          <div class="slider-marks"><span>00:00 (Night)</span><span>12:00 (Noon)</span><span>23:00 (Late)</span></div>
+        </div>
+
+        <!-- Road Type -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span>Road Infrastructure Type</span>
+            <b id="simRoadTypeVal">Highway</b>
+          </div>
+          <select id="simRoadType" class="sim-select">
+            <option value="expressway">Multi-Lane Expressway (Divided)</option>
+            <option value="highway" selected>National / State Highway</option>
+            <option value="urban">Urban Arterial Street</option>
+            <option value="rural">Rural Undivided Two-Lane</option>
+          </select>
+        </div>
+
+        <!-- Vehicle Type -->
+        <div class="sim-control-group">
+          <div class="sim-label-row">
+            <span>Vehicle Type</span>
+            <b id="simVehVal">Passenger Car</b>
+          </div>
+          <select id="simVeh" class="sim-select">
+            <option value="car" selected>Passenger Car (Sedan/SUV)</option>
+            <option value="2wheeler">Two-Wheeler (Motorcycle/Scooter)</option>
+            <option value="heavy">Heavy Commercial (Truck/Bus)</option>
+          </select>
+        </div>
+
+      </div>
+
+      <!-- RESULTS PANEL -->
+      <div class="sim-results-card">
+        <div class="sim-result-header">
+          <div>
+            <h3>🔮 SIMULATED AI PREDICTION</h3>
+            <p>Real-time inference computed through GCN + Transformer + XGBoost</p>
+          </div>
+          <span class="sim-status-badge" id="simRiskBadge">CRITICAL RISK</span>
+        </div>
+
+        <div class="sim-score-box">
+          <div class="sim-big-score" id="simScore">78.5%</div>
+          <div class="sim-score-meta">
+            <span class="sim-risk-class" id="simRiskClass">CRITICAL THREAT</span>
+            <span id="simRiskSubtitle">High probability of collision under specified conditions</span>
+          </div>
+        </div>
+
+        <!-- SIMULATED PROBABILITIES -->
+        <div class="sim-probs">
+          <div class="sim-prob-item">
+            <span>LOW RISK</span>
+            <strong id="simLowProb">6.2%</strong>
+            <div class="progress-track"><div class="progress-bar bar-low" id="simLowBar" style="width: 6%"></div></div>
+          </div>
+          <div class="sim-prob-item">
+            <span>MODERATE</span>
+            <strong id="simMedProb">21.4%</strong>
+            <div class="progress-track"><div class="progress-bar bar-med" id="simMedBar" style="width: 21%"></div></div>
+          </div>
+          <div class="sim-prob-item">
+            <span>HIGH RISK</span>
+            <strong id="simHighProb">72.4%</strong>
+            <div class="progress-track"><div class="progress-bar bar-high" id="simHighBar" style="width: 73%"></div></div>
+          </div>
+        </div>
+
+        <!-- 6-AXIS VULNERABILITY RADAR CHART -->
+        <div class="radar-box">
+          <h4>📊 6-AXIS RISK VULNERABILITY RADAR</h4>
+          <div class="radar-canvas-wrap">
+            <canvas id="simRadarChart"></canvas>
+          </div>
+        </div>
+
+        <!-- PRIMARY RISK DRIVERS -->
+        <div class="sim-drivers">
+          <h4>⚠️ PRIMARY RISK AMPLIFIERS</h4>
+          <ul id="simDriversList">
+            <li>Speed 30 km/h above corridor design limit</li>
+            <li>Precipitation &amp; slick surface reducing tire friction</li>
+            <li>Peak-hour traffic density &amp; congestion</li>
+          </ul>
+        </div>
+
+        <!-- COUNTERFACTUAL ADVISORY -->
+        <div class="sim-counterfactual" id="simCounterfactualBox">
+          <div class="cf-badge">✨ AI COUNTERFACTUAL FIX</div>
+          <strong id="simCfAction">Reduce vehicle speed from 90 km/h to 55 km/h</strong>
+          <p id="simCfBenefit">Lowers accident probability by 36% and safely shifts the outcome to SAFE / LOW.</p>
+        </div>
+
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================== -->
+  <!-- TAB 3: SAFER ROUTE AI OPTIMIZER -->
+  <!-- ======================================================== -->
+  <section class="tab-pane" id="pane-routes">
+    <div class="section-intro">
+      <div class="intro-badge">INTELLIGENT NAVIGATION</div>
+      <h2>🧭 SAFER ROUTE AI OPTIMIZER</h2>
+      <p>Compare transit corridors side-by-side: Fastest path vs AI-Optimized Lowest-Risk Route.</p>
+    </div>
+
+    <!-- CORRIDOR PICKER -->
+    <div class="corridor-selector-wrap">
+      <span class="label">SELECT TRANSIT CORRIDOR:</span>
+      <div class="corridor-pills" id="corridorPills">
+        <button class="corridor-pill active" data-id="blr_mys">Bangalore → Mysore</button>
+        <button class="corridor-pill" data-id="mum_pune">Mumbai → Pune</button>
+        <button class="corridor-pill" data-id="del_gur">Delhi → Gurgaon</button>
+        <button class="corridor-pill" data-id="che_maha">Chennai → Mahabalipuram</button>
+      </div>
+    </div>
+
+    <!-- ROUTE COMPARISON CARDS -->
+    <div class="route-cards-grid">
+      <!-- FASTEST ROUTE -->
+      <article class="route-card danger-card">
+        <div class="route-badge-row">
+          <span class="route-type-tag">OPTION A: FASTEST PATH</span>
+          <span class="route-risk-badge badge-high" id="fastestRiskBadge">HIGH RISK (74%)</span>
+        </div>
+        <h3 id="fastestName">NH 275 Expressway</h3>
+        <div class="route-metrics">
+          <div><span>Distance</span><strong id="fastestDist">142.5 km</strong></div>
+          <div><span>Duration</span><strong id="fastestTime">2h 10m</strong></div>
+          <div><span>Hotspots Along Path</span><strong class="danger-text" id="fastestHotspots">8 Hotspots</strong></div>
+          <div><span>Historical Accidents</span><strong class="danger-text" id="fastestAccidents">62 Cases</strong></div>
+        </div>
+        <div class="route-note caution-note" id="fastestCaution">
+          ⚠️ High-speed overtaking corridor with heavy bottleneck near Mandya exit.
+        </div>
+      </article>
+
+      <!-- SAFEST ROUTE -->
+      <article class="route-card safe-card">
+        <div class="route-badge-row">
+          <span class="route-type-tag-safe">OPTION B: AI RECOMMENDED SAFEST</span>
+          <span class="route-risk-badge badge-low" id="safestRiskBadge">LOW RISK (26%)</span>
+        </div>
+        <h3 id="safestName">NH 209 via Kanakapura / Malavalli</h3>
+        <div class="route-metrics">
+          <div><span>Distance</span><strong id="safestDist">151.0 km</strong></div>
+          <div><span>Duration</span><strong id="safestTime">2h 28m (+18m)</strong></div>
+          <div><span>Hotspots Along Path</span><strong class="safe-text" id="safestHotspots">2 Hotspots</strong></div>
+          <div><span>Historical Accidents</span><strong class="safe-text" id="safestAccidents">14 Cases</strong></div>
+        </div>
+        <div class="route-note safe-note" id="safestBenefit">
+          🛡️ Divided median, 65% fewer hotspots, steady speed profiles, optimal visibility.
+        </div>
+      </article>
+    </div>
+
+    <!-- ROUTE MAP EMBED -->
+    <div class="route-map-shell">
+      <div class="route-map-header">
+        <h4>🗺️ CORRIDOR RISK VISUALIZATION (RED = HIGH RISK, GREEN = SAFE ALTERNATIVE)</h4>
+        <span class="map-delta-badge" id="routeDeltaBadge">+64% SAFER ALTERNATIVE</span>
+      </div>
+      <div id="routeMap" style="height: 440px; border-radius: 12px;"></div>
+    </div>
+  </section>
+
+  <!-- ======================================================== -->
+  <!-- TAB 4: GEOSPATIAL HOTSPOTS & MAP -->
+  <!-- ======================================================== -->
+  <section class="tab-pane" id="pane-hotspots">
+    <div class="section-intro">
+      <div class="intro-badge">SPATIAL ACCIDENT INTELLIGENCE</div>
+      <h2>💥 ACCIDENT HOTSPOTS &amp; DENSITY HEATMAP</h2>
+      <p>Exploration of 8,375 geographic accident records across major Indian metropolitan corridors.</p>
+    </div>
+
+    <div class="hotspots-toolbar">
+      <div class="city-quick-filter" id="hotspotCityFilter">
+        <button class="city-btn active" data-city="">All India</button>
+        <button class="city-btn" data-city="Bangalore">Bangalore</button>
+        <button class="city-btn" data-city="Mumbai">Mumbai</button>
+        <button class="city-btn" data-city="Delhi">Delhi</button>
+        <button class="city-btn" data-city="Pune">Pune</button>
+        <button class="city-btn" data-city="Chennai">Chennai</button>
+        <button class="city-btn" data-city="Hyderabad">Hyderabad</button>
+        <button class="city-btn" data-city="Kolkata">Kolkata</button>
+        <button class="city-btn" data-city="Chandigarh">Chandigarh</button>
+      </div>
+
+      <div class="hotspot-mode-toggle">
+        <button class="mode-btn active" id="btnShowPins">📍 Pins</button>
+        <button class="mode-btn" id="btnShowHeatmap">🔥 Heatmap</button>
+      </div>
+    </div>
+
+    <!-- HOTSPOTS MAP -->
+    <div class="map-shell" style="margin-bottom: 20px;">
+      <div id="hotspotMap" style="height: 480px; border-radius: 12px;"></div>
+    </div>
+
+    <!-- HOTSPOTS TABLE / GRID -->
+    <div class="hotspot-list-section">
+      <div class="panel-header">
+        <div>
+          <h3>TOP CRITICAL ACCIDENT CLUSTERS</h3>
+          <p>Prioritized by accident recurrence frequency &amp; severity score</p>
+        </div>
+        <span class="chip" id="hotspotCountChip">Showing 250 Hotspots</span>
+      </div>
+      <div class="hotspot-cards-grid" id="hotspotsGrid">
+        <!-- Rendered via JS -->
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================== -->
+  <!-- TAB 5: EXPLAINABLE AI STUDIO (XAI) -->
+  <!-- ======================================================== -->
+  <section class="tab-pane" id="pane-explain">
+    <div class="section-intro">
+      <div class="intro-badge">TRANSPARENCY &amp; TRUST</div>
+      <h2>🧠 EXPLAINABLE AI STUDIO (SHAP &amp; LIME)</h2>
+      <p>Decouple black-box neural outputs. Understand precisely which factors increase or mitigate accident risk.</p>
+    </div>
+
+    <div class="two-col-grid">
+      <!-- SHAP GLOBAL ATTRIBUTION -->
+      <article class="glass-panel">
+        <div class="panel-header">
+          <div>
+            <h3>SHAP FEATURE CONTRIBUTION (WATERFALL)</h3>
+            <p>Red bars increase risk (+) • Green bars enhance safety (-)</p>
+          </div>
+          <span class="chip-live" id="shapModeBadge">REAL SHAP VALUES</span>
+        </div>
+        <div id="shapBars" class="bars-list"></div>
+        <div class="xai-explanation-box">
+          <p><b>Interpretation:</b> Factors with positive SHAP values are the strongest catalysts driving accident probability up. Negative values represent protective highway safety features.</p>
+        </div>
+      </article>
+
+      <!-- LIME LOCAL ATTRIBUTION -->
+      <article class="glass-panel">
+        <div class="panel-header">
+          <div>
+            <h3>LIME LOCAL INSTANCE EXPLANATION</h3>
+            <p>Local surrogate decision boundary for current vehicle location</p>
+          </div>
+          <span class="chip-live" id="limeModeBadge">REAL LIME VALUES</span>
+        </div>
+        <div id="limeBars" class="bars-list"></div>
+        <div class="xai-explanation-box">
+          <p><b>Local Insight:</b> LIME creates an interpretable approximation around the current active telemetry snapshot to explain why the vehicle is currently flagged under this specific risk category.</p>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ======================================================== -->
+  <!-- TAB 6: ANALYTICS & 24H FORECAST -->
+  <!-- ======================================================== -->
+  <section class="tab-pane" id="pane-analytics">
+    <div class="section-intro">
+      <div class="intro-badge">MACRO ACCIDENT INTELLIGENCE</div>
+      <h2>📊 ACCIDENT PATTERNS &amp; MACRO ANALYTICS</h2>
+      <p>Comprehensive historical analysis over 20,000 cleaned road accident cases across India.</p>
+    </div>
+
+    <div class="analytics-grid-layout">
+      <!-- CAUSE DONUT -->
+      <article class="glass-panel">
+        <div class="panel-header">
+          <div>
+            <h3>ACCIDENT CAUSE DISTRIBUTION</h3>
+            <p>Proportion of accidents by root etiology</p>
+          </div>
+        </div>
+        <div class="chart-container-sq">
+          <canvas id="causeChart"></canvas>
+        </div>
+      </article>
+
+      <!-- CITY COMPARISON -->
+      <article class="glass-panel">
+        <div class="panel-header">
+          <div>
+            <h3>CITY ACCIDENT INCIDENCE</h3>
+            <p>Historical accident volume across major hubs</p>
+          </div>
+        </div>
+        <div class="chart-container-sq">
+          <canvas id="cityChart"></canvas>
+        </div>
+      </article>
+
+      <!-- SEVERITY SPLIT -->
+      <article class="glass-panel">
+        <div class="panel-header">
+          <div>
+            <h3>ACCIDENT SEVERITY BREAKDOWN</h3>
+            <p>Minor, Major vs Fatal Classifications</p>
+          </div>
+        </div>
+        <div class="chart-container-sq">
+          <canvas id="severityChart"></canvas>
+        </div>
+      </article>
+
+      <!-- ROAD TYPE SPLIT -->
+      <article class="glass-panel">
+        <div class="panel-header">
+          <div>
+            <h3>HIGHWAY VS URBAN STREETS</h3>
+            <p>Accident concentration by road typology</p>
+          </div>
+        </div>
+        <div class="chart-container-sq">
+          <canvas id="roadTypeChart"></canvas>
+        </div>
+      </article>
+    </div>
+  </section>
+
+  <!-- ======================================================== -->
+  <!-- TAB 7: NEURAL ARCHITECTURE PIPELINE -->
+  <!-- ======================================================== -->
+  <section class="tab-pane" id="pane-architecture">
+    <div class="section-intro">
+      <div class="intro-badge">DEEP LEARNING ARCHITECTURE</div>
+      <h2>⚙️ HYBRID GCN + TRANSFORMER + XGBOOST PIPELINE</h2>
+      <p>Multimodal spatial-temporal representation learning fused with gradient-boosted decision trees.</p>
+    </div>
+
+    <div class="architecture-flow-wrap">
+      <div class="flow-card">
+        <div class="flow-icon">🕸️</div>
+        <h4>1. ROAD NETWORK GRAPH</h4>
+        <div class="flow-dim">20,218 Nodes • 5,420 Edges</div>
+        <p>Intersections and highway segments modeled as continuous spatial graph topology.</p>
+      </div>
+
+      <div class="flow-arrow-neon">➜</div>
+
+      <div class="flow-card">
+        <div class="flow-icon">🧠</div>
+        <h4>2. GCN SPATIAL ENCODER</h4>
+        <div class="flow-dim">Input: 33 → 64-D Embedding</div>
+        <p>Graph Convolutional Network captures localized spatial proximity and neighbor hazard propagation.</p>
+      </div>
+
+      <div class="flow-arrow-neon">➜</div>
+
+      <div class="flow-card">
+        <div class="flow-icon">⚡</div>
+        <h4>3. TRANSFORMER ENCODER</h4>
+        <div class="flow-dim">8 Heads • 2 Layers • 64-D</div>
+        <p>Multi-Head Self-Attention extracts non-linear temporal accident recurrence across time windows.</p>
+      </div>
+
+      <div class="flow-arrow-neon">➜</div>
+
+      <div class="flow-card">
+        <div class="flow-icon">🧬</div>
+        <h4>4. MULTIMODAL FUSION</h4>
+        <div class="flow-dim">128-D Concatenated Vector</div>
+        <p>Fuses spatial graph embeddings (64-D) and temporal representations (64-D) into a unified tensor.</p>
+      </div>
+
+      <div class="flow-arrow-neon">➜</div>
+
+      <div class="flow-card final-card">
+        <div class="flow-icon">🎯</div>
+        <h4>5. XGBOOST CLASSIFIER</h4>
+        <div class="flow-dim">3 Classes: Low, Med, High</div>
+        <p>Calibrated tree ensemble generates probabilistic risk predictions and confidence margins.</p>
+      </div>
+    </div>
+
+    <div class="model-specs-grid">
+      <div class="spec-card">
+        <h4>GCN HYPERPARAMETERS</h4>
+        <ul>
+          <li>Hidden Dimension: 64</li>
+          <li>Layers: 2 GraphConv</li>
+          <li>Activation: LeakyReLU</li>
+          <li>Dropout: 0.25</li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h4>TRANSFORMER SPECS</h4>
+        <ul>
+          <li>Attention Heads: 8</li>
+          <li>d_model: 64</li>
+          <li>Feedforward Dim: 256</li>
+          <li>Layer Norm: Pre-LN</li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h4>XGBOOST CLASSIFIER</h4>
+        <ul>
+          <li>Max Depth: 6</li>
+          <li>Learning Rate: 0.05</li>
+          <li>Objective: multi:softprob</li>
+          <li>Evaluation: Multiclass Logloss</li>
+        </ul>
+      </div>
+      <div class="spec-card">
+        <h4>DATASET STATS</h4>
+        <ul>
+          <li>Total Records: 20,000</li>
+          <li>Balancing: ADASYN</li>
+          <li>Cities: 8 Major Hubs</li>
+          <li>Accuracy: ~94.8%</li>
+        </ul>
+      </div>
+    </div>
+  </section>
+
+  <!-- ======================================================== -->
+  <!-- TAB 8: COCKPIT DRIVER HUD MODE -->
+  <!-- ======================================================== -->
+  <section class="tab-pane" id="pane-hud">
+    <div class="hud-cockpit">
+      <div class="hud-top">
+        <div class="hud-logo">🚗 ROADSAFE HUD COCKPIT</div>
+        <div class="hud-clock" id="hudClock">--:--:--</div>
+        <button class="hud-exit-btn" id="exitHudBtn">✕ EXIT HUD</button>
+      </div>
+
+      <div class="hud-main-display">
+        <!-- SPEEDOMETER -->
+        <div class="hud-speedometer">
+          <div class="hud-speed-val" id="hudSpeed">45</div>
+          <div class="hud-speed-unit">KM / H</div>
+          <div class="hud-speed-limit">LIMIT: <b id="hudSpeedLimit">60</b></div>
+        </div>
+
+        <!-- RISK GAUGE -->
+        <div class="hud-risk-dial">
+          <div class="hud-risk-ring" id="hudRiskRing">
+            <div class="hud-risk-inner">
+              <span id="hudRiskPercent">94%</span>
+              <small id="hudRiskText">HIGH RISK</small>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-alert-banner" id="hudAlertBanner">
+        <span class="hud-alert-icon">⚠️</span>
+        <div class="hud-alert-text">
+          <strong id="hudAlertTitle">CAUTION: HIGH ACCIDENT HOTSPOT 750M AHEAD</strong>
+          <span id="hudAlertDesc">Approaching hazardous intersection. Reduce cruising speed and maintain lane discipline.</span>
+        </div>
+      </div>
+
+      <div class="hud-bottom-telemetry">
+        <div class="hud-stat"><span>WEATHER</span><b id="hudWeather">Clouds, 32°C</b></div>
+        <div class="hud-stat"><span>VISIBILITY</span><b id="hudVis">10.0 km</b></div>
+        <div class="hud-stat"><span>CONGESTION</span><b id="hudCong">25% (Light)</b></div>
+        <div class="hud-stat"><span>AUDIO ALERT</span><b id="hudAudioState">ACTIVE</b></div>
+      </div>
+    </div>
+  </section>
+
+</main>
+</div>
+
+<!-- EMERGENCY SOS MODAL -->
+<div class="modal-overlay" id="sosModal">
+  <div class="modal-card">
+    <div class="modal-header">
+      <div class="sos-icon">🚨</div>
+      <div>
+        <h3>EMERGENCY ROADSIDE SOS</h3>
+        <p>One-tap emergency dispatches and medical trauma centers</p>
+      </div>
+      <button class="modal-close" id="closeSosBtn">✕</button>
+    </div>
+
+    <div class="sos-actions-grid">
+      <a href="tel:112" class="sos-btn-tile red-tile">
+        <span class="tile-num">112</span>
+        <span class="tile-title">National Emergency Response</span>
+        <small>Police, Fire &amp; Rescue</small>
+      </a>
+      <a href="tel:1033" class="sos-btn-tile blue-tile">
+        <span class="tile-num">1033</span>
+        <span class="tile-title">NHAI Highway Helpline</span>
+        <small>Towing &amp; Expressway Patrol</small>
+      </a>
+      <a href="tel:108" class="sos-btn-tile green-tile">
+        <span class="tile-num">108</span>
+        <span class="tile-title">Emergency Medical &amp; Ambulance</span>
+        <small>Critical Trauma Care</small>
+      </a>
+      <button class="sos-btn-tile purple-tile" id="findHospitalsBtn">
+        <span class="tile-num">🏥</span>
+        <span class="tile-title">Nearby Trauma Centers</span>
+        <small>Open Emergency Hospitals Map</small>
+      </button>
+    </div>
+
+    <div class="modal-gps-location">
+      <span>YOUR REPORTED COORDINATES:</span>
+      <b id="sosCoords">12.971600° N, 77.594600° E</b>
+    </div>
+  </div>
+</div>
+
+</div>
+
+<!-- SCRIPTS -->
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
+<script src="{{ url_for('static', filename='script.js') }}"></script>
+</body>
+</html>

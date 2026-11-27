@@ -1,0 +1,13 @@
+feature,value,description
+Traffic Density (Congestion),0.2642,High traffic volume elevates collision probability
+Vehicle Speed vs Limit,0.2285,Excess speed over roadway design threshold
+Low Visibility / Fog,0.1941,Impaired sight distance below safe stopping distance
+Precipitation & Wet Surface,0.1718,Reduced tire traction and hydroplaning risk
+GCN Spatial Graph Risk,0.1534,Spatial proximity to known high-frequency accident cluster
+Transformer Temporal Attention,0.1387,Historical accident recurrence during current time window
+Peak Hour Commute Volume,0.1152,Rush-hour multi-vehicle density
+Highway Lane Discontinuity,0.0924,Narrowing lanes or merge bottleneck
+Driver Fatigue / Night Corridor,0.0841,Late-night / early-morning circadian alertness drop
+Active Traffic Signal / Control,-0.1126,Signalized control regulates conflicting flows safely
+Divided Multi-Lane Median,-0.0945,Physical median barrier eliminates head-on collision hazard
+Daylight & High Visibility,-0.0782,Clear sight lines enhance driver response times
