@@ -1,26 +1,101 @@
 import os
+import json
 import math
+import subprocess
+import time
+import urllib.request
 from pathlib import Path
 from datetime import datetime, timezone
 
 import pandas as pd
-from flask import Flask, jsonify, render_template, request
 
-app = Flask(__name__)
-app.config["JSON_SORT_KEYS"] = False
+try:
+    from flask import Flask, jsonify, make_response, redirect, render_template, request
+    _USING_COMPAT_SERVER = False
+except Exception as _flask_err:
+    _USING_COMPAT_SERVER = True
+    try:
+        from dashboard.compat_server import (
+            CompatFlask,
+            jsonify,
+            make_response,
+            redirect,
+            request,
+        )
+    except ImportError:
+        from compat_server import (
+            CompatFlask,
+            jsonify,
+            make_response,
+            redirect,
+            request,
+        )
+    print(f"[INFO] Flask unavailable ({_flask_err}); using built-in ThreadingHTTPServer.")
+
+try:
+    from dashboard.realtime_xai import compute_realtime_xai, predict_live_risk
+    from dashboard.auth_routes import get_current_user, register_auth
+    from dashboard.hybrid_engine import get_hybrid_engine
+    from dashboard.journey_engine import (
+        build_route_segments,
+        compile_journey_summary,
+        fetch_osrm_routes,
+        geocode_place,
+        monitor_journey_progress,
+    )
+except ImportError:
+    from realtime_xai import compute_realtime_xai, predict_live_risk
+    from auth_routes import get_current_user, register_auth
+    from hybrid_engine import get_hybrid_engine
+    from journey_engine import (
+        build_route_segments,
+        compile_journey_summary,
+        fetch_osrm_routes,
+        geocode_place,
+        monitor_journey_progress,
+    )
 
 BASE = Path(__file__).resolve().parent
+if _USING_COMPAT_SERVER:
+    app = CompatFlask(__name__, base_dir=BASE)
+    render_template = app.render_template
+else:
+    app = Flask(__name__)
+app.config["JSON_SORT_KEYS"] = False
+
+register_auth(app, jsonify, render_template, redirect, make_response, request)
+
+def _load_dotenv_file(env_path):
+    if not env_path.is_file():
+        return
+    for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        k, v = line.split("=", 1)
+        os.environ.setdefault(k.strip(), v.strip().strip('"').strip("'"))
+
+
 PROJECT = BASE.parent
+_load_dotenv_file(PROJECT / ".env")
 SEARCH_DIRS = [BASE, PROJECT]
+
+OWM_API_KEY = os.environ.get("OPENWEATHER_API_KEY", "")
+TOMTOM_API_KEY = os.environ.get("TOMTOM_API_KEY", "")
+LIVE_API_TTL_SECONDS = 90
+_WEATHER_CACHE = {}
+_TRAFFIC_CACHE = {}
 
 # Global GPS state updated via browser or simulation
 GPS = {
-    "latitude": 12.9716, "longitude": 77.5946, "accuracy": 15,
-    "speed": 12.5, "heading": 85, "updated_at": None, "city": "Bangalore"
+    "latitude": 16.2340, "longitude": 80.5530, "accuracy": 15,
+    "speed": 12.5, "heading": 85, "updated_at": None, "city": "Vadlamudi"
 }
 
 # Major Indian Cities Center Reference Coordinates
 CITY_COORDINATES = {
+    "Vadlamudi": {"lat": 16.2340, "lon": 80.5530, "state": "Andhra Pradesh"},
+    "Guntur": {"lat": 16.3067, "lon": 80.4365, "state": "Andhra Pradesh"},
     "Bangalore": {"lat": 12.9716, "lon": 77.5946, "state": "Karnataka"},
     "Pune": {"lat": 18.5204, "lon": 73.8567, "state": "Maharashtra"},
     "Mumbai": {"lat": 19.0760, "lon": 72.8777, "state": "Maharashtra"},
@@ -174,7 +249,72 @@ def latest_prediction():
     }
 
 
-def latest_weather():
+def _fetch_json(url, timeout=3.0):
+    req = urllib.request.Request(url, headers={"User-Agent": "RoadSafeAI/2.4"})
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8"))
+    except Exception:
+        # On Windows, curl.exe uses native Schannel TLS cert validation when
+        # Python's OpenSSL store lacks an intermediate CA (e.g. TomTom API).
+        if os.name == "nt":
+            proc = subprocess.run(
+                ["curl.exe", "-sS", "--fail", "--max-time", str(int(math.ceil(timeout))), url],
+                capture_output=True,
+                text=True,
+                timeout=timeout + 2,
+            )
+            if proc.returncode == 0 and proc.stdout:
+                return json.loads(proc.stdout)
+        raise
+
+
+def latest_weather(lat=None, lon=None, city=None):
+    if lat is not None and lon is not None and OWM_API_KEY:
+        key = (round(float(lat), 2), round(float(lon), 2))
+        now_ts = time.time()
+        cached = _WEATHER_CACHE.get(key)
+        if cached and (now_ts - cached["ts"]) < LIVE_API_TTL_SECONDS:
+            out = dict(cached["data"])
+            out["source"] = "live_api_cached"
+            return out
+
+        try:
+            url = (
+                f"https://api.openweathermap.org/data/2.5/weather"
+                f"?lat={lat}&lon={lon}&appid={OWM_API_KEY}&units=metric"
+            )
+            data = _fetch_json(url)
+            rain_dict = data.get("rain") or {}
+            rain_mm = num(rain_dict.get("1h"), None)
+            if rain_mm is None and rain_dict.get("3h") is not None:
+                rain_mm = num(rain_dict.get("3h"), 0.0) / 3.0
+            wind_ms = num((data.get("wind") or {}).get("speed"), 2.2)
+            vis_m = num(data.get("visibility"), 10000.0)
+            weather_arr = data.get("weather") or [{}]
+            cond = weather_arr[0].get("description") or weather_arr[0].get("main") or "Clear"
+            live_w = {
+                "available": True,
+                "temperature": round(num((data.get("main") or {}).get("temp"), 30.0), 1),
+                "humidity": int(num((data.get("main") or {}).get("humidity"), 55)),
+                "pressure": int(num((data.get("main") or {}).get("pressure"), 1008)),
+                "wind_speed": round(wind_ms * 3.6, 1),
+                "visibility": round(clamp(vis_m / 1000.0, 0.2, 20.0), 1),
+                "rainfall": round(float(rain_mm or 0.0), 1),
+                "condition": str(cond).title(),
+                "latitude": num((data.get("coord") or {}).get("lat"), lat),
+                "longitude": num((data.get("coord") or {}).get("lon"), lon),
+                "city": data.get("name") or city,
+                "source": "live_openweathermap",
+            }
+            _WEATHER_CACHE[key] = {"ts": now_ts, "data": dict(live_w)}
+            return live_w
+        except Exception:
+            if cached:
+                out = dict(cached["data"])
+                out["source"] = "live_api_cached"
+                return out
+
     df, path = read_csv(
         "realtime_weather.csv", "weather_data.csv",
         "realtime_weather_data.csv", "weather.csv"
@@ -184,7 +324,7 @@ def latest_weather():
             "available": True, "temperature": 32.3, "humidity": 56,
             "pressure": 1004, "wind_speed": 7.69, "visibility": 10.0,
             "rainfall": 0.0, "condition": "Scattered Clouds",
-            "latitude": 16.3, "longitude": 80.45, "source": "simulated"
+            "latitude": lat or 16.3, "longitude": lon or 80.45, "source": "simulated"
         }
 
     r = df.iloc[-1]
@@ -199,22 +339,60 @@ def latest_weather():
         "condition": str(pick(
             r, ["weather", "condition", "weather_condition"], "Partly Cloudy"
         )),
-        "latitude": num(pick(r, ["latitude", "lat"]), 16.3),
-        "longitude": num(pick(r, ["longitude", "lon", "lng"]), 80.45),
-        "source": str(path) if path else None
+        "latitude": num(pick(r, ["latitude", "lat"]), lat or 16.3),
+        "longitude": num(pick(r, ["longitude", "lon", "lng"]), lon or 80.45),
+        "source": str(path.name) if path else "csv_fallback"
     }
 
 
-def latest_traffic():
+def latest_traffic(lat=None, lon=None):
+    if lat is not None and lon is not None and TOMTOM_API_KEY:
+        key = (round(float(lat), 2), round(float(lon), 2))
+        now_ts = time.time()
+        cached = _TRAFFIC_CACHE.get(key)
+        if cached and (now_ts - cached["ts"]) < LIVE_API_TTL_SECONDS:
+            out = dict(cached["data"])
+            out["source"] = "live_api_cached"
+            return out
+
+        try:
+            url = (
+                f"https://api.tomtom.com/traffic/services/4/flowSegmentData/absolute/10/json"
+                f"?key={TOMTOM_API_KEY}&point={lat},{lon}"
+            )
+            data = _fetch_json(url)
+            flow = data.get("flowSegmentData") or {}
+            current = num(flow.get("currentSpeed"), 40.0)
+            free = num(flow.get("freeFlowSpeed"), 55.0)
+            congestion = clamp((1.0 - current / max(free, 1.0)) * 100.0) if free else 25.0
+            live_t = {
+                "available": True,
+                "current_speed": round(current, 1),
+                "free_flow_speed": round(free, 1),
+                "congestion": round(congestion, 1),
+                "confidence": round(num(flow.get("confidence"), 0.95), 2),
+                "road_closure": bool(flow.get("roadClosure", False)),
+                "latitude": float(lat),
+                "longitude": float(lon),
+                "source": "live_tomtom",
+            }
+            _TRAFFIC_CACHE[key] = {"ts": now_ts, "data": dict(live_t)}
+            return live_t
+        except Exception:
+            if cached:
+                out = dict(cached["data"])
+                out["source"] = "live_api_cached"
+                return out
+
     df, path = read_csv(
         "realtime_traffic.csv", "traffic_data.csv",
         "realtime_traffic_data.csv", "traffic.csv"
     )
     if df is None or df.empty:
         return {
-            "available": True, "current_speed": 40.0, "free_flow_speed": 40.0,
+            "available": True, "current_speed": 40.0, "free_flow_speed": 55.0,
             "congestion": 25.0, "confidence": 1.0, "road_closure": False,
-            "latitude": 16.4, "longitude": 80.45, "source": "simulated"
+            "latitude": lat or 16.4, "longitude": lon or 80.45, "source": "simulated"
         }
 
     r = df.iloc[-1]
@@ -234,9 +412,9 @@ def latest_traffic():
         "congestion": round(congestion, 1),
         "confidence": num(pick(r, ["confidence"]), 0.95),
         "road_closure": bool(pick(r, ["road_closure", "roadclosure"], False)),
-        "latitude": num(pick(r, ["latitude", "lat"]), 16.4),
-        "longitude": num(pick(r, ["longitude", "lon", "lng"]), 80.45),
-        "source": str(path) if path else None
+        "latitude": num(pick(r, ["latitude", "lat"]), lat or 16.4),
+        "longitude": num(pick(r, ["longitude", "lon", "lng"]), lon or 80.45),
+        "source": str(path.name) if path else "csv_fallback"
     }
 
 
@@ -444,7 +622,7 @@ def load_hotspots(city_filter=None, limit=500, user_lat=None, user_lon=None, use
     return results
 
 
-def explainability():
+def _csv_explainability_fallback():
     def parse(*names):
         df, _ = read_csv(*names)
         if df is None or df.empty:
@@ -492,8 +670,33 @@ def explainability():
         "shap": shap,
         "lime": lime,
         "shap_real": bool(shap),
-        "lime_real": bool(lime)
+        "lime_real": bool(lime),
+        "mode": "csv_fallback"
     }
+
+
+def explainability(weather=None, traffic=None, gps=None, hotspots=None, pred=None, city=None):
+    gps_state = gps or dict(GPS)
+    lat = gps_state.get("latitude")
+    lon = gps_state.get("longitude")
+    heading = gps_state.get("heading")
+    w = weather or latest_weather(lat=lat, lon=lon, city=city or gps_state.get("city"))
+    t = traffic or latest_traffic(lat=lat, lon=lon)
+    h = hotspots if hotspots is not None else load_hotspots(
+        city_filter=city, limit=150, user_lat=lat, user_lon=lon, user_heading=heading
+    )
+    p = pred or latest_prediction()
+    try:
+        return compute_realtime_xai(
+            weather=w,
+            traffic=t,
+            gps=gps_state,
+            hotspots=h,
+            base_prediction=p,
+        )
+    except Exception as e:
+        print(f"[WARN] Real-time XAI fallback to CSV: {e}")
+        return _csv_explainability_fallback()
 
 
 def history():
@@ -734,6 +937,32 @@ def run_scenario_simulation(params):
     if time_factor > 70:
         drivers.append(f"Dangerous Time Window ({hour:02d}:00 hrs)")
 
+    xai_sim = None
+    try:
+        xai_sim = compute_realtime_xai(
+            weather={"visibility": visibility, "rainfall": 0.0, "condition": weather, "wind_speed": 10.0},
+            traffic={"congestion": congestion, "current_speed": speed, "road_closure": False},
+            gps={
+                "latitude": GPS.get("latitude", 16.2340),
+                "longitude": GPS.get("longitude", 80.5530),
+                "speed": speed / 3.6,
+                "city": f"Simulator ({road_type.title()})",
+            },
+            hotspots=[],
+            override_params={
+                "speed": speed,
+                "speed_limit": speed_limit,
+                "congestion": congestion,
+                "visibility": visibility,
+                "weather": weather,
+                "road_surface": road_surface,
+                "hour": hour,
+                "road_type": road_type,
+            },
+        )
+    except Exception:
+        xai_sim = None
+
     return {
         "score": round(simulated_score, 1),
         "risk_level": risk_level,
@@ -751,7 +980,8 @@ def run_scenario_simulation(params):
             "time_fatigue": round(time_factor, 1)
         },
         "primary_drivers": drivers[:3] if drivers else ["Normal driving operating envelope"],
-        "counterfactual": counterfactual
+        "counterfactual": counterfactual,
+        "explainability": xai_sim,
     }
 
 
@@ -954,13 +1184,30 @@ def dashboard_payload(city=None, user_lat=None, user_lon=None, user_heading=None
     heading = user_heading if user_heading is not None else GPS.get("heading")
     speed = user_speed if user_speed is not None else GPS.get("speed")
 
+    active_city = city or (closest_city(lat, lon) if lat and lon else GPS.get("city", "Vadlamudi"))
+    gps_snapshot = {
+        **GPS,
+        "latitude": lat,
+        "longitude": lon,
+        "heading": heading,
+        "speed": speed,
+        "city": active_city,
+    }
+
     pred = latest_prediction()
-    weather = latest_weather()
-    traffic = latest_traffic()
+    weather = latest_weather(lat=lat, lon=lon, city=active_city)
+    traffic = latest_traffic(lat=lat, lon=lon)
     hot = load_hotspots(city_filter=city, limit=250, user_lat=lat, user_lon=lon, user_heading=heading)
-    xai = explainability()
+    xai = explainability(
+        weather=weather, traffic=traffic, gps=gps_snapshot, hotspots=hot, pred=pred, city=active_city
+    )
     hist = history()
-    live = live_adjustment(pred, weather, traffic, GPS, hot)
+    try:
+        live, _ = predict_live_risk(
+            weather=weather, traffic=traffic, gps=gps_snapshot, hotspots=hot, base_prediction=pred
+        )
+    except Exception:
+        live = live_adjustment(pred, weather, traffic, gps_snapshot, hot)
 
     traffic_state = (
         "HEAVY" if (traffic.get("congestion") or 0) >= 70
@@ -1005,7 +1252,7 @@ def dashboard_payload(city=None, user_lat=None, user_lon=None, user_heading=None
         "traffic": traffic,
         "traffic_state": traffic_state,
         "weather_state": weather_state,
-        "gps": GPS,
+        "gps": gps_snapshot,
         "selected_city": city or (closest_city(lat, lon) if lat and lon else "All India"),
         "hotspots": hot,
         "traveling_radar": traveling_radar,
@@ -1043,9 +1290,21 @@ def dashboard_payload(city=None, user_lat=None, user_lon=None, user_heading=None
 # API ROUTES
 # ============================================================
 
-@app.get("/")
+@app.get("/dashboard")
 def index():
-    return render_template("index.html")
+    user, csrf_tok = get_current_user(request)
+    if not user:
+        return redirect("/login?next=/dashboard")
+    initial = (user.get("full_name") or user.get("username") or "U")[:1].upper()
+    return render_template(
+        "index.html",
+        csrf_token=csrf_tok or "",
+        user_name=user.get("full_name") or user.get("username") or "User",
+        user_email=user.get("email") or "",
+        user_username=user.get("username") or "",
+        user_mobile=user.get("mobile_number") or "",
+        user_initial=initial,
+    )
 
 
 @app.post("/api/location")
@@ -1146,7 +1405,229 @@ def analytics_api():
 
 @app.get("/api/explainability")
 def explain_api():
-    return jsonify(explainability())
+    city = request.args.get("city")
+    lat = num(request.args.get("lat")) or GPS.get("latitude")
+    lon = num(request.args.get("lon")) or GPS.get("longitude")
+    heading = num(request.args.get("heading"))
+    if heading is None:
+        heading = GPS.get("heading")
+    speed = num(request.args.get("speed"))
+    if speed is None:
+        speed = GPS.get("speed")
+
+    gps_snapshot = {
+        **GPS,
+        "latitude": lat,
+        "longitude": lon,
+        "heading": heading,
+        "speed": speed,
+        "city": city or (closest_city(lat, lon) if lat and lon else GPS.get("city", "Vadlamudi")),
+    }
+    return jsonify(explainability(gps=gps_snapshot, city=city))
+
+
+@app.post("/api/journey/plan")
+def journey_plan_api():
+    data = request.get_json(silent=True) or {}
+    use_gps_origin = bool(data.get("use_gps_origin"))
+    origin_text = str(data.get("origin") or "").strip()
+    dest_text = str(data.get("destination") or "").strip()
+    vehicle_type = str(data.get("vehicle_type") or "car")
+    start_time_str = str(data.get("start_time") or "").strip()
+
+    if start_time_str and ":" in start_time_str:
+        try:
+            start_hour = int(start_time_str.split(":")[0]) % 24
+        except Exception:
+            start_hour = datetime.now().hour
+    else:
+        start_hour = datetime.now().hour
+
+    if use_gps_origin and data.get("gps_lat") is not None and data.get("gps_lon") is not None:
+        o_lat = float(data["gps_lat"])
+        o_lon = float(data["gps_lon"])
+        origin_geo = {
+            "latitude": o_lat,
+            "longitude": o_lon,
+            "label": f"Current GPS ({o_lat:.4f}, {o_lon:.4f})",
+            "source": "device_gps",
+        }
+    else:
+        origin_geo = geocode_place(origin_text)
+        if not origin_geo:
+            return jsonify({"ok": False, "error": f"Could not locate starting location '{origin_text}'. Try a city, landmark, or 'lat, lon'."}), 400
+
+    dest_geo = geocode_place(dest_text)
+    if not dest_geo:
+        return jsonify({"ok": False, "error": f"Could not locate destination '{dest_text}'. Try a city, landmark, or 'lat, lon'."}), 400
+
+    raw_routes = fetch_osrm_routes(
+        origin_geo["latitude"], origin_geo["longitude"],
+        dest_geo["latitude"], dest_geo["longitude"],
+    )
+
+    mid_lat = (origin_geo["latitude"] + dest_geo["latitude"]) / 2.0
+    mid_lon = (origin_geo["longitude"] + dest_geo["longitude"]) / 2.0
+    weather_origin = latest_weather(lat=origin_geo["latitude"], lon=origin_geo["longitude"])
+    weather_mid = latest_weather(lat=mid_lat, lon=mid_lon)
+    traffic_origin = latest_traffic(lat=origin_geo["latitude"], lon=origin_geo["longitude"])
+    cong_pct = float(traffic_origin.get("congestion", 30.0) or 30.0)
+
+    analyzed_routes = []
+    for rt in raw_routes:
+        rt_weather = weather_origin if rt["distance_km"] < 25 else weather_mid
+        segments = build_route_segments(
+            rt,
+            weather=rt_weather,
+            hour=start_hour,
+            vehicle_type=vehicle_type,
+            traffic_cong=cong_pct,
+        )
+        avg_risk = round(sum(s["predicted_risk_score"] for s in segments) / max(1, len(segments)), 1)
+        max_risk = round(max((s["predicted_risk_score"] for s in segments), default=0.0), 1)
+        crit_cnt = sum(1 for s in segments if s["risk_tier"] == "CRITICAL")
+        high_cnt = sum(1 for s in segments if s["risk_tier"] == "HIGH")
+        mod_cnt = sum(1 for s in segments if s["risk_tier"] == "MODERATE")
+        analyzed_routes.append({
+            **rt,
+            "avg_risk_score": avg_risk,
+            "max_risk_score": max_risk,
+            "critical_count": crit_cnt,
+            "high_count": high_cnt,
+            "moderate_count": mod_cnt,
+            "segments": segments,
+        })
+
+    # Recommend the route with lowest average predicted risk when alternatives exist
+    best_idx = min(range(len(analyzed_routes)), key=lambda i: analyzed_routes[i]["avg_risk_score"]) if analyzed_routes else 0
+    for idx, rt in enumerate(analyzed_routes):
+        rt["is_ai_safest"] = (idx == best_idx and len(analyzed_routes) > 1)
+
+    return jsonify({
+        "ok": True,
+        "origin": origin_geo,
+        "destination": dest_geo,
+        "vehicle_type": vehicle_type,
+        "analysis_hour": start_hour,
+        "weather": weather_origin,
+        "traffic": traffic_origin,
+        "routes": analyzed_routes,
+        "selected_route_index": 0,
+    })
+
+
+@app.post("/api/journey/monitor")
+def journey_monitor_api():
+    data = request.get_json(silent=True) or {}
+    lat = num(data.get("latitude"))
+    lon = num(data.get("longitude"))
+    if lat is None or lon is None:
+        return jsonify({"ok": False, "error": "Latitude and longitude are required."}), 400
+
+    speed_kmh = num(data.get("speed_kmh"), 45.0)
+    heading = num(data.get("heading"), 0.0)
+    is_simulated = bool(data.get("is_simulated", False))
+    segments = data.get("segments") or []
+    waypoints = data.get("waypoints") or []
+    alert_config = data.get("alert_config") or {}
+    dest = data.get("destination") or {}
+    auto_reroute = bool(data.get("auto_reroute", True))
+    vehicle_type = str(data.get("vehicle_type") or "car")
+    hour = data.get("analysis_hour")
+
+    # Update live GPS state when real GPS is provided
+    if not is_simulated:
+        GPS.update({
+            "latitude": lat,
+            "longitude": lon,
+            "speed": round(speed_kmh / 3.6, 2),
+            "heading": heading,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "city": closest_city(lat, lon),
+        })
+
+    mon = monitor_journey_progress(
+        segments=segments,
+        waypoints=waypoints,
+        veh_lat=lat,
+        veh_lon=lon,
+        veh_speed_kmh=speed_kmh,
+        alert_config=alert_config,
+    )
+
+    live_weather = latest_weather(lat=lat, lon=lon)
+    live_traffic = latest_traffic(lat=lat, lon=lon)
+
+    recalculated_route = None
+    if mon["route_deviated"] and auto_reroute and dest.get("latitude") is not None and dest.get("longitude") is not None:
+        new_routes = fetch_osrm_routes(lat, lon, float(dest["latitude"]), float(dest["longitude"]))
+        if new_routes:
+            rt0 = new_routes[0]
+            new_segs = build_route_segments(
+                rt0,
+                weather=live_weather,
+                hour=hour,
+                vehicle_type=vehicle_type,
+                traffic_cong=float(live_traffic.get("congestion", 30.0) or 30.0),
+            )
+            recalculated_route = {**rt0, "segments": new_segs}
+            mon = monitor_journey_progress(
+                segments=new_segs,
+                waypoints=rt0["waypoints"],
+                veh_lat=lat,
+                veh_lon=lon,
+                veh_speed_kmh=speed_kmh,
+                alert_config=alert_config,
+            )
+
+    return jsonify({
+        "ok": True,
+        "telemetry_source": "SIMULATED_JOURNEY_MODE" if is_simulated else "LIVE_DEVICE_GPS",
+        "is_simulated": is_simulated,
+        "position": {"latitude": lat, "longitude": lon, "speed_kmh": speed_kmh, "heading": heading},
+        "weather": live_weather,
+        "traffic": live_traffic,
+        "monitoring": mon,
+        "recalculated_route": recalculated_route,
+    })
+
+
+@app.post("/api/journey/explain")
+def journey_explain_api():
+    data = request.get_json(silent=True) or {}
+    segment = data.get("segment")
+    if not isinstance(segment, dict):
+        return jsonify({"ok": False, "error": "Segment payload is required."}), 400
+
+    engine = get_hybrid_engine()
+    shap_exp = engine.explain_segment_shap(segment)
+    lime_exp = engine.explain_segment_lime(segment)
+    return jsonify({
+        "ok": True,
+        "segment_id": segment.get("segment_id"),
+        "segment_name": segment.get("name"),
+        "predicted_risk_score": segment.get("predicted_risk_score"),
+        "risk_classification": segment.get("risk_classification"),
+        "model_probabilities": segment.get("model_probabilities"),
+        "shap": shap_exp,
+        "lime": lime_exp,
+    })
+
+
+@app.get("/api/journey/analytics")
+def journey_analytics_api():
+    engine = get_hybrid_engine()
+    return jsonify({
+        "ok": True,
+        "historical_analytics": engine.macro_stats,
+    })
+
+
+@app.post("/api/journey/summary")
+def journey_summary_api():
+    data = request.get_json(silent=True) or {}
+    summary = compile_journey_summary(data)
+    return jsonify({"ok": True, "summary": summary})
 
 
 @app.get("/api/health")
@@ -1163,10 +1644,8 @@ if __name__ == "__main__":
     print("=" * 65)
     print("ROADSAFE AI — NEXT-GEN REAL-TIME ROAD ACCIDENT RISK PLATFORM")
     print("=" * 65)
-    print("Dashboard : http://127.0.0.1:5000")
-    print("API       : http://127.0.0.1:5000/api/dashboard")
-    print("Simulate  : http://127.0.0.1:5000/api/simulate")
-    print("Routes    : http://127.0.0.1:5000/api/routes")
-    print("Analytics : http://127.0.0.1:5000/api/analytics")
+    print("Open Website in Browser : http://127.0.0.1:5000")
+    print("Login Page              : http://127.0.0.1:5000/login")
+    print("Protected Dashboard     : http://127.0.0.1:5000/dashboard")
     print("=" * 65)
     app.run(host="127.0.0.1", port=5000, debug=True)

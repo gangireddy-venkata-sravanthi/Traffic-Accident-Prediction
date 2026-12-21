@@ -1,0 +1,7 @@
+.env
+backup/
+__pycache__/
+*.pyc
+.roadsafe_secret
+dashboard/.roadsafe_secret
+dashboard/roadsafe_auth.db

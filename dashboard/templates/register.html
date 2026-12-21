@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Register | ROADSAFE AI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='auth.css') }}">
+</head>
+<body>
+<div class="highway-backdrop"></div>
+<div class="page-shell auth-page-wrap">
+
+  <header class="landing-nav">
+    <a href="/" class="brand-row">
+      <div class="logo-badge">🚦</div>
+      <div>
+        <div class="brand-title">ROADSAFE <span>AI</span></div>
+        <div class="brand-sub">Hybrid GNN–Transformer • Explainable Road Safety</div>
+      </div>
+    </a>
+    <div class="nav-actions">
+      <a href="/" class="btn btn-outline">← Home</a>
+      <a href="/login" class="btn btn-primary">Login</a>
+    </div>
+  </header>
+
+  <main class="auth-main">
+    <section class="auth-card" style="max-width: 560px;">
+      <div class="auth-card-head">
+        <h1>Create ROADSAFE AI Account</h1>
+        <p>Register to unlock real-time accident risk monitoring &amp; XAI explanations</p>
+      </div>
+
+      <div id="regError" class="alert-box alert-error"></div>
+      <div id="regSuccess" class="alert-box alert-success"></div>
+
+      <form id="registerForm" class="form-grid" novalidate>
+        <input type="hidden" id="csrfToken" name="_csrf_token" value="{{ csrf_token }}">
+
+        <div class="form-two-col">
+          <div class="field">
+            <label for="fullName">Full Name</label>
+            <input id="fullName" name="full_name" type="text" placeholder="Arjun Reddy" required>
+          </div>
+          <div class="field">
+            <label for="username">Username</label>
+            <input id="username" name="username" type="text" placeholder="arjun_safe" required>
+          </div>
+        </div>
+
+        <div class="form-two-col">
+          <div class="field">
+            <label for="email">Email Address</label>
+            <input id="email" name="email" type="email" placeholder="arjun@example.com" required>
+          </div>
+          <div class="field">
+            <label for="mobileNumber">Mobile Number</label>
+            <input id="mobileNumber" name="mobile_number" type="tel" placeholder="+91 9876543210" required>
+          </div>
+        </div>
+
+        <div class="field">
+          <label for="password">Password</label>
+          <div class="input-wrap has-toggle">
+            <input id="password" name="password" type="password" placeholder="Min 8 chars, upper, lower, digit, symbol" required>
+            <button type="button" class="toggle-pw-btn" data-target="password">Show</button>
+          </div>
+          <div class="pw-strength"><div id="pwStrengthFill" class="pw-strength-fill"></div></div>
+          <span id="pwHint" class="pw-hint">Use at least 8 characters with uppercase, lowercase, number, and special symbol.</span>
+        </div>
+
+        <div class="field">
+          <label for="confirmPassword">Confirm Password</label>
+          <div class="input-wrap has-toggle">
+            <input id="confirmPassword" name="confirm_password" type="password" placeholder="Re-enter your password" required>
+            <button type="button" class="toggle-pw-btn" data-target="confirmPassword">Show</button>
+          </div>
+        </div>
+
+        <button type="submit" id="registerBtn" class="btn btn-primary btn-full">✨ Create Account</button>
+      </form>
+
+      <div class="auth-footer-links">
+        Already registered? <a href="/login"><b>Sign In Here</b></a>
+      </div>
+    </section>
+  </main>
+
+</div>
+
+<script>
+(function() {
+  document.querySelectorAll(".toggle-pw-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const input = document.getElementById(btn.dataset.target);
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.textContent = show ? "Hide" : "Show";
+    });
+  });
+
+  const pwInput = document.getElementById("password");
+  const fill = document.getElementById("pwStrengthFill");
+  const hint = document.getElementById("pwHint");
+
+  function evalPassword(pw) {
+    let score = 0;
+    if (pw.length >= 8) score++;
+    if (/[A-Z]/.test(pw)) score++;
+    if (/[a-z]/.test(pw)) score++;
+    if (/[0-9]/.test(pw)) score++;
+    if (/[^A-Za-z0-9\s]/.test(pw)) score++;
+    return score;
+  }
+
+  pwInput.addEventListener("input", () => {
+    const score = evalPassword(pwInput.value);
+    const pct = (score / 5) * 100;
+    fill.style.width = `${pct}%`;
+    fill.style.background = score <= 2 ? "#ef4444" : score <= 4 ? "#f59e0b" : "#10b981";
+    hint.textContent = score === 5
+      ? "Strong password ready."
+      : "Must include 8+ chars, uppercase, lowercase, number, and special character.";
+  });
+
+  const form = document.getElementById("registerForm");
+  const errEl = document.getElementById("regError");
+  const okEl = document.getElementById("regSuccess");
+  const btn = document.getElementById("registerBtn");
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    errEl.classList.remove("show");
+    okEl.classList.remove("show");
+
+    const full_name = document.getElementById("fullName").value.trim();
+    const username = document.getElementById("username").value.trim();
+    const email = document.getElementById("email").value.trim();
+    const mobile_number = document.getElementById("mobileNumber").value.trim();
+    const password = document.getElementById("password").value;
+    const confirm_password = document.getElementById("confirmPassword").value;
+    const csrfToken = document.getElementById("csrfToken").value;
+
+    if (!full_name || !username || !email || !mobile_number || !password || !confirm_password) {
+      errEl.textContent = "All registration fields are required.";
+      errEl.classList.add("show");
+      return;
+    }
+    if (evalPassword(password) < 5) {
+      errEl.textContent = "Please choose a stronger password meeting all requirements.";
+      errEl.classList.add("show");
+      return;
+    }
+    if (password !== confirm_password) {
+      errEl.textContent = "Password and Confirm Password do not match.";
+      errEl.classList.add("show");
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = "Creating Account...";
+    try {
+      const res = await fetch("/api/auth/register", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken
+        },
+        body: JSON.stringify({
+          full_name,
+          username,
+          email,
+          mobile_number,
+          password,
+          confirm_password,
+          _csrf_token: csrfToken
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        errEl.textContent = data.error || "Registration failed.";
+        errEl.classList.add("show");
+        btn.disabled = false;
+        btn.textContent = "✨ Create Account";
+        return;
+      }
+      okEl.textContent = data.message || "Registration successful! Redirecting to login...";
+      okEl.classList.add("show");
+      setTimeout(() => {
+        window.location.href = data.redirect || "/login?registered=1";
+      }, 900);
+    } catch (err) {
+      errEl.textContent = "Network error while creating account.";
+      errEl.classList.add("show");
+      btn.disabled = false;
+      btn.textContent = "✨ Create Account";
+    }
+  });
+})();
+</script>
+</body>
+</html>

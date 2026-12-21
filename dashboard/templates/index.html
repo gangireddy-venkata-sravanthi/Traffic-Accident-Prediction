@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="csrf-token" content="{{ csrf_token }}">
 <title>RoadSafe AI | Next-Gen Road Accident Risk Intelligence</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -69,6 +70,27 @@
 
     <div class="clock" id="clock">--:--:--</div>
     <button class="settings-btn" id="gpsBtn">📍 Enable GPS</button>
+
+    <div class="user-profile-menu" id="userProfileMenu">
+      <button type="button" class="user-chip-btn" id="userMenuBtn" aria-expanded="false" aria-haspopup="true">
+        <span class="user-avatar" id="userAvatarInitial">{{ user_initial }}</span>
+        <span class="user-chip-meta">
+          <strong id="userDisplayName">{{ user_name }}</strong>
+          <small id="userDisplayEmail">{{ user_email }}</small>
+        </span>
+        <span class="user-caret">▾</span>
+      </button>
+
+      <div class="user-dropdown" id="userDropdown">
+        <div class="user-dropdown-head">
+          <strong id="userDropdownName">{{ user_name }}</strong>
+          <span id="userDropdownEmail">{{ user_email }}</span>
+          <small id="userDropdownHandle">@{{ user_username }}</small>
+        </div>
+        <button type="button" class="user-drop-item" id="openAccountSettingsBtn">⚙️ Account Settings</button>
+        <button type="button" class="user-drop-item danger" id="logoutBtn">🚪 Logout</button>
+      </div>
+    </div>
   </div>
 </header>
 
@@ -82,6 +104,11 @@
     <span class="nav-icon">📡</span>
     <span class="nav-text">Live Command</span>
     <span class="nav-badge pulse">LIVE</span>
+  </button>
+  <button class="nav" data-tab="journey">
+    <span class="nav-icon">🛣️</span>
+    <span class="nav-text">Live Journey Risk</span>
+    <span class="nav-badge new">GPS</span>
   </button>
   <button class="nav" data-tab="simulator">
     <span class="nav-icon">🔮</span>
@@ -218,7 +245,7 @@
       <article class="metric-card">
         <div class="card-head">
           <span class="card-label">VEHICLE TELEMETRY</span>
-          <span class="badge-subtle">GPS ACTIVE</span>
+          <span class="badge-subtle" id="vehicleGpsBadge">Manual Location</span>
         </div>
         <div class="telemetry-big">
           <strong id="vehicleSpeed">45.0 <span class="unit">km/h</span></strong>
@@ -448,6 +475,244 @@
       </article>
     </div>
 
+  </section>
+
+  <!-- ======================================================== -->
+  <!-- TAB 1B: LIVE JOURNEY RISK MONITORING (MODULES 1 - 14)    -->
+  <!-- ======================================================== -->
+  <section class="tab-pane" id="pane-journey">
+    <div class="section-intro">
+      <div class="intro-badge">HYBRID GNN–TRANSFORMER • SHAP &amp; LIME DRIVING ASSISTANT</div>
+      <h2>🛣️ LIVE JOURNEY RISK MONITORING</h2>
+      <p>Plan a route from origin to destination, monitor live GPS progress, detect upcoming curves &amp; blackspots before reaching them, receive location-specific precautions, and inspect real SHAP &amp; LIME explanations.</p>
+    </div>
+
+    <!-- MODULE 1: JOURNEY PLANNER -->
+    <article class="glass-panel journey-planner-card">
+      <div class="panel-header">
+        <div>
+          <h3>1. JOURNEY PLANNING &amp; ROUTE RISK ANALYSIS</h3>
+          <p>Enter starting location &amp; destination manually or use your live device GPS</p>
+        </div>
+        <span class="telemetry-mode-badge" id="journeyTelemetryBadge">📍 Manual Location</span>
+      </div>
+
+      <form id="journeyPlanForm" class="journey-form-grid">
+        <div class="j-field">
+          <label for="jOrigin">Starting Location</label>
+          <div class="j-origin-row">
+            <input type="text" id="jOrigin" placeholder="e.g., Bangalore or 12.9716, 77.5946" value="Bangalore">
+            <button type="button" class="btn-mini-gps" id="jUseGpsBtn" title="Use current device GPS">📍 My GPS</button>
+          </div>
+          <label class="j-check-inline">
+            <input type="checkbox" id="jUseGpsCheck">
+            <span>Use current device GPS as starting point</span>
+          </label>
+        </div>
+
+        <div class="j-field">
+          <label for="jDestination">Destination</label>
+          <input type="text" id="jDestination" placeholder="e.g., Mysore" value="Mysore" required>
+        </div>
+
+        <div class="j-field">
+          <label for="jVehicleType">Vehicle Type</label>
+          <select id="jVehicleType">
+            <option value="car">Car / SUV</option>
+            <option value="2wheeler">Two-Wheeler</option>
+            <option value="heavy">Heavy Truck</option>
+            <option value="bus">Bus / Commercial</option>
+          </select>
+        </div>
+
+        <div class="j-field">
+          <label for="jStartTime">Journey Start Time</label>
+          <input type="time" id="jStartTime" value="18:00">
+        </div>
+
+        <div class="j-field j-submit-wrap">
+          <button type="submit" id="jPlanBtn" class="btn-action-primary">🧭 Analyze Journey Route</button>
+        </div>
+      </form>
+
+      <!-- Alternative Routes Selector -->
+      <div class="journey-routes-bar" id="journeyRoutesBar" style="display:none;">
+        <span class="label">SELECT ROUTE OPTION:</span>
+        <div class="journey-route-pills" id="journeyRoutePills"></div>
+      </div>
+    </article>
+
+    <!-- MODULE 2 & 9: LIVE GPS MONITORING, PROGRESS & DISTANCE ALERT BAR -->
+    <div class="journey-monitor-strip glass-panel">
+      <div class="journey-monitor-controls">
+        <button type="button" class="mode-btn" id="jStartGpsBtn">📡 Start Real GPS Monitor</button>
+        <button type="button" class="mode-btn" id="jSimDriveBtn">🚗 Simulate Journey (Demo)</button>
+        <button type="button" class="mode-btn" id="jStopMonitorBtn">⏹️ Stop Monitoring</button>
+        <button type="button" class="mode-btn" id="jRecalcBtn">🔄 Recalculate Route</button>
+        <button type="button" class="mode-btn active" id="jVoiceMuteBtn">🔊 Voice Alerts: ON</button>
+        <button type="button" class="btn-action-primary" id="jCompleteSummaryBtn">🏁 Complete Journey &amp; Report</button>
+      </div>
+
+      <div class="journey-alert-config">
+        <span>Alert Thresholds:</span>
+        <label>2 km <input type="number" id="jAlert2km" value="2.0" step="0.5" min="0.5" max="10"> km</label>
+        <label>1 km <input type="number" id="jAlert1km" value="1.0" step="0.2" min="0.2" max="5"> km</label>
+        <label>Immediate <input type="number" id="jAlertImmKm" value="0.45" step="0.05" min="0.1" max="2"> km</label>
+      </div>
+
+      <div class="journey-progress-grid">
+        <div class="jp-stat"><span>PROGRESS</span><strong id="jProgressPct">0%</strong></div>
+        <div class="jp-stat"><span>REMAINING</span><strong id="jRemainingKm">— km</strong></div>
+        <div class="jp-stat"><span>ETA</span><strong id="jEtaMin">— min</strong></div>
+        <div class="jp-stat"><span>ROUTE DEVIATION</span><strong id="jDeviationKm">0.00 km</strong></div>
+        <div class="jp-stat"><span>LIVE WEATHER</span><strong id="jLiveWeather">—</strong></div>
+        <div class="jp-stat"><span>GPS SOURCE</span><strong id="jGpsSourceTag">Manual Location</strong></div>
+      </div>
+
+      <div class="progress-track" style="height:8px; margin-top:10px;">
+        <div class="progress-bar bar-low" id="jProgressBar" style="width:0%; background:linear-gradient(90deg,#00f2fe,#10b981);"></div>
+      </div>
+
+      <div class="journey-active-alert" id="jActiveAlertBanner">
+        <div>
+          <strong id="jAlertTitle">Plan a route above to start Hybrid GNN–Transformer segment risk monitoring.</strong>
+          <p id="jAlertSub">Note: Distance warnings assist situational awareness and do not guarantee collision avoidance.</p>
+        </div>
+        <span class="chip" id="jAlertSeverityChip">STANDBY</span>
+      </div>
+    </div>
+
+    <!-- MODULE 12 & 3: INTERACTIVE JOURNEY MAP + UPCOMING HAZARDS SORTED BY DISTANCE -->
+    <div class="journey-main-split">
+      <article class="glass-panel">
+        <div class="panel-header">
+          <div>
+            <h3>🗺️ INTERACTIVE JOURNEY RISK MAP</h3>
+            <p>Green: Low • Yellow: Moderate • Orange: High • Red: Critical (Click any segment)</p>
+          </div>
+          <span class="chip-live" id="jMapSummaryChip">0 Segments</span>
+        </div>
+        <div id="journeyMap" style="height: 460px; border-radius: 12px;"></div>
+        <div class="journey-alert-history">
+          <h4>🔔 ALERT HISTORY LOG</h4>
+          <ul id="jAlertHistoryList"><li>No distance alerts triggered yet.</li></ul>
+        </div>
+      </article>
+
+      <article class="glass-panel">
+        <div class="panel-header">
+          <div>
+            <h3>⚠️ UPCOMING ACCIDENT-PRONE SEGMENTS</h3>
+            <p>Sorted by live distance from vehicle (Hybrid GNN–Transformer predictions)</p>
+          </div>
+        </div>
+
+        <!-- MODULE 13 FILTERS -->
+        <div class="journey-filters">
+          <input type="text" id="jFilterSearch" placeholder="Filter location / curve...">
+          <select id="jFilterRoad">
+            <option value="">All Road Types</option>
+            <option value="highway">Highway</option>
+            <option value="urban">Urban</option>
+            <option value="rural">Rural</option>
+          </select>
+          <select id="jFilterWeather">
+            <option value="">All Weather</option>
+            <option value="clear">Clear</option>
+            <option value="rain">Rain</option>
+            <option value="fog">Fog</option>
+          </select>
+          <select id="jFilterRisk">
+            <option value="">All Risk Levels</option>
+            <option value="CRITICAL">Critical Risk</option>
+            <option value="HIGH">High Risk</option>
+            <option value="MODERATE">Moderate Risk</option>
+            <option value="LOW">Low Risk</option>
+          </select>
+        </div>
+
+        <div id="jUpcomingList" class="journey-hazards-list">
+          <div style="color:#849bbb; padding:20px; text-align:center;">Analyze a route to detect curves, turnings, weather hazards, and historical accident zones.</div>
+        </div>
+      </article>
+    </div>
+
+    <!-- MODULE 8, 10 & 11: SELECTED SEGMENT PRECAUTIONS + REAL SHAP & LIME EXPLANATIONS -->
+    <article class="glass-panel" style="margin-top:20px;" id="jExplainPanel">
+      <div class="panel-header">
+        <div>
+          <h3>🧠 SEGMENT HYBRID PREDICTION, PRECAUTIONS, SHAP &amp; LIME EXPLAINABILITY</h3>
+          <p id="jExplainTargetSub">Select any upcoming hazard or map marker to inspect Hybrid GNN–Transformer SHAP &amp; LIME explanations</p>
+        </div>
+        <span class="chip-live" id="jExplainRiskBadge">SELECT SEGMENT</span>
+      </div>
+
+      <div class="journey-explain-meta" id="jExplainMeta"></div>
+
+      <div class="journey-explain-grid">
+        <div class="j-explain-box">
+          <h4>📊 SHAP WATERFALL &amp; FEATURE CONTRIBUTIONS (HYBRID MODEL)</h4>
+          <div class="xai-summary-strip" id="jShapSummaryStrip">
+            <span>Base P(High): <b id="jShapBase">—</b></span>
+            <span>Final P(High): <b id="jShapFinal">—</b></span>
+            <span>GCN Spatial: <b id="jShapGcn">—</b></span>
+            <span>Transformer Temporal: <b id="jShapTf">—</b></span>
+          </div>
+          <p class="j-narrative" id="jShapNarrative">Awaiting segment selection...</p>
+          <div style="height:210px; position:relative;"><canvas id="jShapChart"></canvas></div>
+          <div id="jShapBars" class="bars-list" style="margin-top:10px;"></div>
+        </div>
+
+        <div class="j-explain-box">
+          <h4>🔬 LIME LOCAL INSTANCE EXPLANATION (SURROGATE)</h4>
+          <div class="xai-summary-strip">
+            <span>Local Fidelity R²: <b id="jLimeR2">—</b></span>
+            <span>Predicted Class: <b id="jLimeClass">—</b></span>
+          </div>
+          <div style="height:210px; position:relative;"><canvas id="jLimeChart"></canvas></div>
+          <div id="jLimeBars" class="bars-list" style="margin-top:10px;"></div>
+        </div>
+      </div>
+
+      <div class="j-precautions-box">
+        <h4>🛡️ LOCATION-SPECIFIC SAFETY PRECAUTIONS</h4>
+        <ul id="jSegmentPrecautions"><li>Analyze a journey and select a segment to view tailored precautions.</li></ul>
+      </div>
+    </article>
+
+    <!-- MODULE 13: VISUAL ANALYTICS (LIVE PREDICTIONS VS HISTORICAL RECORDS) -->
+    <article class="glass-panel" style="margin-top:20px;">
+      <div class="panel-header">
+        <div>
+          <h3>📈 JOURNEY LIVE PREDICTIONS VS HISTORICAL ACCIDENT ANALYTICS</h3>
+          <p>Live Hybrid GNN–Transformer route metrics separated clearly from 20,000 historical Indian accident records</p>
+        </div>
+      </div>
+
+      <div class="journey-analytics-grid">
+        <div class="j-chart-card">
+          <h4>1. Distance vs Predicted Accident Risk (Live Route)</h4>
+          <div style="height:210px;"><canvas id="jDistRiskChart"></canvas></div>
+        </div>
+        <div class="j-chart-card">
+          <h4>2. Upcoming Segment Risk Distribution (Live Route)</h4>
+          <div style="height:210px;"><canvas id="jSegDistChart"></canvas></div>
+        </div>
+        <div class="j-chart-card">
+          <h4>3. Narrow (1–2 Lanes) vs Wide (3–4 Lanes) Turning Risk (Historical)</h4>
+          <div style="height:210px;"><canvas id="jNarrowWideChart"></canvas></div>
+        </div>
+        <div class="j-chart-card">
+          <h4>4. Road Geometry &amp; Weather Accident Risk (Historical)</h4>
+          <div style="height:210px;"><canvas id="jGeomWeatherChart"></canvas></div>
+        </div>
+        <div class="j-chart-card" style="grid-column: 1 / -1;">
+          <h4>5. Hourly Accident Frequency (00:00–23:00) &amp; Morning vs Evening vs 6 PM Comparison (Historical)</h4>
+          <div class="j-time-compare-badges" id="jTimeCompareBadges"></div>
+          <div style="height:210px;"><canvas id="jHourlyHistChart"></canvas></div>
+        </div>
+      </div>
+    </article>
   </section>
 
   <!-- ======================================================== -->
@@ -764,39 +1029,72 @@
   <!-- ======================================================== -->
   <section class="tab-pane" id="pane-explain">
     <div class="section-intro">
-      <div class="intro-badge">TRANSPARENCY &amp; TRUST</div>
-      <h2>🧠 EXPLAINABLE AI STUDIO (SHAP &amp; LIME)</h2>
-      <p>Decouple black-box neural outputs. Understand precisely which factors increase or mitigate accident risk.</p>
+      <div class="intro-badge">REAL-TIME TRANSPARENCY &amp; TRUST</div>
+      <h2>🧠 EXPLAINABLE AI STUDIO (LIVE SHAP &amp; LIME)</h2>
+      <p>Real-time Shapley attribution and local LIME surrogate explanations computed continuously from live GPS, speed, blackspot proximity, weather, and traffic telemetry.</p>
+    </div>
+
+    <!-- REAL-TIME XAI TELEMETRY SNAPSHOT BAR -->
+    <div class="xai-live-strip glass-panel">
+      <div class="xai-live-strip-head">
+        <div class="xai-live-title">
+          <span class="pulse-dot-green"></span>
+          <span>LIVE TELEMETRY STREAM FEEDING XAI</span>
+          <span class="xai-sync-time" id="xaiUpdatedAt">Synced: --:--:--</span>
+        </div>
+        <div class="xai-controls">
+          <button class="mode-btn active" id="xaiModeLiveBtn">📡 Live Telemetry</button>
+          <button class="mode-btn" id="xaiModeSimBtn">🔮 Simulator Scenario</button>
+          <button class="mode-btn" id="xaiRefreshBtn">🔄 Refresh XAI</button>
+        </div>
+      </div>
+      <div class="xai-telemetry-pills">
+        <div class="xai-pill"><span>📍 LOCATION</span><strong id="xaiLocation">Vadlamudi (16.234, 80.553)</strong></div>
+        <div class="xai-pill"><span>🚗 SPEED / LIMIT</span><strong id="xaiSpeed">45 / 30 km/h</strong></div>
+        <div class="xai-pill"><span>🌦️ WEATHER &amp; VIS</span><strong id="xaiWeather">Clear • 10.0 km</strong></div>
+        <div class="xai-pill"><span>🚦 CONGESTION</span><strong id="xaiTraffic">25%</strong></div>
+        <div class="xai-pill"><span>⚠️ HOTSPOT DIST</span><strong id="xaiHotspot">0.43 km</strong></div>
+      </div>
     </div>
 
     <div class="two-col-grid">
-      <!-- SHAP GLOBAL ATTRIBUTION -->
+      <!-- SHAP REAL-TIME ATTRIBUTION -->
       <article class="glass-panel">
         <div class="panel-header">
           <div>
-            <h3>SHAP FEATURE CONTRIBUTION (WATERFALL)</h3>
+            <h3>SHAP FEATURE CONTRIBUTION (LIVE WATERFALL)</h3>
             <p>Red bars increase risk (+) • Green bars enhance safety (-)</p>
           </div>
-          <span class="chip-live" id="shapModeBadge">REAL SHAP VALUES</span>
+          <span class="chip-live" id="shapModeBadge">LIVE EXACT SHAP</span>
+        </div>
+        <div class="xai-summary-strip" id="shapWaterfallSummary">
+          <span>Base E[f(X)]: <b id="shapBaseVal">43.8%</b></span>
+          <span>Net Impact: <b id="shapNetVal">+0.0%</b></span>
+          <span>Live Output: <b id="shapPredVal">43.8%</b></span>
         </div>
         <div id="shapBars" class="bars-list"></div>
         <div class="xai-explanation-box">
-          <p><b>Interpretation:</b> Factors with positive SHAP values are the strongest catalysts driving accident probability up. Negative values represent protective highway safety features.</p>
+          <p><b>Interpretation:</b> Exact coalition Shapley values quantify how each live telemetry signal shifts accident probability from the Indian Roads dataset baseline (43.8%) to the current real-time risk score.</p>
         </div>
       </article>
 
-      <!-- LIME LOCAL ATTRIBUTION -->
+      <!-- LIME REAL-TIME LOCAL ATTRIBUTION -->
       <article class="glass-panel">
         <div class="panel-header">
           <div>
             <h3>LIME LOCAL INSTANCE EXPLANATION</h3>
-            <p>Local surrogate decision boundary for current vehicle location</p>
+            <p>Weighted Ridge local surrogate around current vehicle snapshot</p>
           </div>
-          <span class="chip-live" id="limeModeBadge">REAL LIME VALUES</span>
+          <span class="chip-live" id="limeModeBadge">LIVE LOCAL LIME</span>
+        </div>
+        <div class="xai-summary-strip" id="limeSurrogateSummary">
+          <span>Local Fidelity R²: <b id="limeFidelityVal">0.95</b></span>
+          <span>Perturbations: <b id="limeSamplesVal">320</b></span>
+          <span>Local Class: <b id="limeClassVal">HIGH</b></span>
         </div>
         <div id="limeBars" class="bars-list"></div>
         <div class="xai-explanation-box">
-          <p><b>Local Insight:</b> LIME creates an interpretable approximation around the current active telemetry snapshot to explain why the vehicle is currently flagged under this specific risk category.</p>
+          <p><b>Local Insight:</b> LIME samples 320 local neighborhood perturbations weighted by exponential proximity around your live telemetry to fit an interpretable linear boundary.</p>
         </div>
       </article>
     </div>
@@ -1054,7 +1352,83 @@
   </div>
 </div>
 
+<!-- ACCOUNT SETTINGS MODAL -->
+<div class="modal-overlay" id="accountModal">
+  <div class="modal-card account-modal-card">
+    <div class="modal-header">
+      <div class="account-badge-icon">👤</div>
+      <div>
+        <h3>ACCOUNT PROFILE &amp; SECURITY</h3>
+        <p>Manage your ROADSAFE AI profile details and password</p>
+      </div>
+      <button class="modal-close" id="closeAccountModalBtn">✕</button>
+    </div>
+
+    <div id="accountMsgBox" class="account-msg-box"></div>
+
+    <form id="profileUpdateForm" class="account-form-block">
+      <div class="account-form-grid">
+        <label class="account-field">
+          <span>Full Name</span>
+          <input type="text" id="acctFullName" value="{{ user_name }}" required>
+        </label>
+        <label class="account-field">
+          <span>Mobile Number</span>
+          <input type="tel" id="acctMobile" value="{{ user_mobile }}" required>
+        </label>
+        <label class="account-field">
+          <span>Email Address</span>
+          <input type="email" id="acctEmail" value="{{ user_email }}" disabled>
+        </label>
+        <label class="account-field">
+          <span>Username</span>
+          <input type="text" id="acctUsername" value="{{ user_username }}" disabled>
+        </label>
+      </div>
+      <button type="submit" class="account-save-btn">💾 Save Profile Changes</button>
+    </form>
+
+    <form id="passwordChangeForm" class="account-form-block" style="margin-top: 14px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,0.08);">
+      <div class="account-form-grid">
+        <label class="account-field">
+          <span>Current Password</span>
+          <input type="password" id="acctCurrentPw" required>
+        </label>
+        <label class="account-field">
+          <span>New Password</span>
+          <input type="password" id="acctNewPw" required>
+        </label>
+      </div>
+      <label class="account-field" style="margin-top: 8px;">
+        <span>Confirm New Password</span>
+        <input type="password" id="acctConfirmPw" required>
+      </label>
+      <button type="submit" class="account-save-btn secondary">🔐 Update Password</button>
+    </form>
+  </div>
 </div>
+
+<!-- JOURNEY SUMMARY & PDF EXPORT MODAL (MODULE 14) -->
+<div class="modal-overlay" id="journeySummaryModal">
+  <div class="modal-card journey-summary-modal-card">
+    <div class="modal-header no-print">
+      <div class="account-badge-icon">📋</div>
+      <div>
+        <h3>JOURNEY SAFETY SUMMARY REPORT</h3>
+        <p>Complete post-journey Hybrid GNN–Transformer risk &amp; XAI audit</p>
+      </div>
+      <div style="display:flex; gap:8px; margin-left:auto;">
+        <button type="button" class="btn-action-primary" id="jPrintPdfBtn">🖨️ Export PDF</button>
+        <button type="button" class="modal-close" id="closeJourneySummaryBtn">✕</button>
+      </div>
+    </div>
+    <div id="journeySummaryBody" class="journey-summary-body"></div>
+  </div>
+</div>
+
+</div>
+
+<div id="toastContainer" class="toast-container" aria-live="polite"></div>
 
 <!-- SCRIPTS -->
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>

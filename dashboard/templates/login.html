@@ -1,0 +1,177 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Login | ROADSAFE AI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='auth.css') }}">
+</head>
+<body>
+<div class="highway-backdrop"></div>
+<div class="page-shell auth-page-wrap">
+
+  <header class="landing-nav">
+    <a href="/" class="brand-row">
+      <div class="logo-badge">🚦</div>
+      <div>
+        <div class="brand-title">ROADSAFE <span>AI</span></div>
+        <div class="brand-sub">Hybrid GNN–Transformer • Explainable Road Safety</div>
+      </div>
+    </a>
+    <div class="nav-actions">
+      <a href="/" class="btn btn-outline">← Home</a>
+      <a href="/register" class="btn btn-primary">Create Account</a>
+    </div>
+  </header>
+
+  <main class="auth-main">
+    <div class="auth-split">
+      <aside class="auth-side-visual">
+        <div>
+          <div class="hero-chip">🛣️ PROTECTED SAFETY COMMAND</div>
+          <h2>Sign in to Access Live Road Risk Intelligence</h2>
+          <p style="margin-top:10px;">
+            Authenticate to launch your real-time journey monitor, Hybrid GNN–Transformer predictions, SHAP &amp; LIME explainability studio, and preventive safety advisories.
+          </p>
+        </div>
+
+        <div class="highway-svg-wrap" style="margin-bottom:0;">
+          <svg viewBox="0 0 420 180" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Highway night safety corridor">
+            <rect width="420" height="180" fill="#040d1e"/>
+            <polygon points="175,40 245,40 390,180 30,180" fill="#0b1a36" stroke="#1e3a5f"/>
+            <line x1="210" y1="45" x2="210" y2="180" stroke="#00f2fe" stroke-width="2.5" stroke-dasharray="10 10"/>
+            <circle cx="210" cy="126" r="18" fill="#00f2fe" fill-opacity="0.16" stroke="#00f2fe"/>
+            <rect x="184" y="116" width="52" height="22" rx="6" fill="#0284c7" stroke="#bae6fd"/>
+          </svg>
+        </div>
+
+        <div class="auth-bullets">
+          <div><span>🔐</span> Salted memory-hard password verification &amp; rate limiting</div>
+          <div><span>🧠</span> Real-time SHAP &amp; LIME explainability dashboard</div>
+          <div><span>🚨</span> Upcoming blackspot radar &amp; speed recommendations</div>
+        </div>
+      </aside>
+
+      <section class="auth-card">
+        <div class="auth-card-head">
+          <h1>Welcome Back</h1>
+          <p>Sign in with your email address or username</p>
+        </div>
+
+        <div id="noticeBanner" class="alert-box alert-success" data-initial="{{ notice_msg }}"></div>
+        <div id="errorBanner" class="alert-box alert-error"></div>
+
+        <form id="loginForm" class="form-grid" novalidate>
+          <input type="hidden" id="csrfToken" name="_csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" id="nextUrl" name="next" value="{{ next_url }}">
+
+          <div class="field">
+            <label for="identifier">Email Address or Username</label>
+            <input id="identifier" name="identifier" type="text" autocomplete="username" placeholder="you@example.com or driver_id" required>
+          </div>
+
+          <div class="field">
+            <label for="password">Password</label>
+            <div class="input-wrap has-toggle">
+              <input id="password" name="password" type="password" autocomplete="current-password" placeholder="Enter your password" required>
+              <button type="button" class="toggle-pw-btn" data-target="password">Show</button>
+            </div>
+          </div>
+
+          <div class="form-row-between">
+            <label class="checkbox-label">
+              <input type="checkbox" id="rememberMe" name="remember_me">
+              <span>Remember Me (14 days)</span>
+            </label>
+            <a href="/forgot-password">Forgot Password?</a>
+          </div>
+
+          <button type="submit" id="loginSubmitBtn" class="btn btn-primary btn-full">🔐 Login to ROADSAFE AI</button>
+        </form>
+
+        <div class="auth-footer-links">
+          New to ROADSAFE AI? <a href="/register"><b>Create New Account</b></a>
+        </div>
+      </section>
+    </div>
+  </main>
+
+</div>
+
+<script>
+(function() {
+  const noticeEl = document.getElementById("noticeBanner");
+  const initialNotice = (noticeEl.dataset.initial || "").trim();
+  if (initialNotice) {
+    noticeEl.textContent = initialNotice;
+    noticeEl.classList.add("show");
+  }
+
+  document.querySelectorAll(".toggle-pw-btn").forEach(btn => {
+    btn.addEventListener("click", () => {
+      const input = document.getElementById(btn.dataset.target);
+      const show = input.type === "password";
+      input.type = show ? "text" : "password";
+      btn.textContent = show ? "Hide" : "Show";
+    });
+  });
+
+  const form = document.getElementById("loginForm");
+  const errEl = document.getElementById("errorBanner");
+  const btn = document.getElementById("loginSubmitBtn");
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    errEl.classList.remove("show");
+    const identifier = document.getElementById("identifier").value.trim();
+    const password = document.getElementById("password").value;
+    const rememberMe = document.getElementById("rememberMe").checked;
+    const csrfToken = document.getElementById("csrfToken").value;
+    const nextUrl = document.getElementById("nextUrl").value || "/dashboard";
+
+    if (!identifier || !password) {
+      errEl.textContent = "Please enter both your email/username and password.";
+      errEl.classList.add("show");
+      return;
+    }
+
+    btn.disabled = true;
+    btn.textContent = "Authenticating...";
+    try {
+      const res = await fetch("/api/auth/login", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": csrfToken
+        },
+        body: JSON.stringify({
+          identifier,
+          password,
+          remember_me: rememberMe,
+          next: nextUrl,
+          _csrf_token: csrfToken
+        })
+      });
+      const data = await res.json();
+      if (!res.ok || !data.ok) {
+        errEl.textContent = data.error || "Authentication failed. Please check your credentials.";
+        errEl.classList.add("show");
+        btn.disabled = false;
+        btn.textContent = "🔐 Login to ROADSAFE AI";
+        return;
+      }
+      window.location.href = data.redirect || "/dashboard";
+    } catch (err) {
+      errEl.textContent = "Unable to connect to authentication server.";
+      errEl.classList.add("show");
+      btn.disabled = false;
+      btn.textContent = "🔐 Login to ROADSAFE AI";
+    }
+  });
+})();
+</script>
+</body>
+</html>

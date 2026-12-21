@@ -2,6 +2,8 @@
 # REAL-TIME TRAFFIC API (TomTom)
 # ==========================================================
 
+import os
+from pathlib import Path
 import requests
 import pandas as pd
 
@@ -10,10 +12,25 @@ print("REAL-TIME TRAFFIC DATA")
 print("=" * 60)
 
 # ==========================================================
-# TOMTOM API KEY
+# TOMTOM API KEY (loaded from environment / .env)
 # ==========================================================
 
-API_KEY = "lhmsV6UFr8pYDOSbuD7X0dDQDJBlHUlQ"
+def _get_env(key):
+    if os.environ.get(key):
+        return os.environ[key]
+    env_file = Path(__file__).resolve().parent / ".env"
+    if env_file.is_file():
+        for line in env_file.read_text(encoding="utf-8").splitlines():
+            if "=" in line and not line.strip().startswith("#"):
+                k, v = line.split("=", 1)
+                if k.strip() == key:
+                    return v.strip().strip('"').strip("'")
+    return ""
+
+
+API_KEY = _get_env("TOMTOM_API_KEY")
+if not API_KEY:
+    raise RuntimeError("TOMTOM_API_KEY is not set in environment or .env")
 
 # ==========================================================
 # INPUT LOCATION

@@ -31,10 +31,22 @@ let routesData = [];
 let allHotspots = [];
 let selectedCity = "Vadlamudi";
 let gpsWatchId = null;
+let gpsFixReceived = false;
+let gpsStatusLabel = "Manual Location";
+let isLocatingTopGps = false;
+let isLocatingJourneyGps = false;
+const GEO_OPTIONS = {
+  enableHighAccuracy: false,
+  timeout: 20000,
+  maximumAge: 300000
+};
 let isMapDark = true;
 let isSimulatingDrive = false;
 let driveInterval = null;
 let driveStep = 0;
+let xaiSourceMode = "live";
+let lastLiveXAI = null;
+let lastSimXAI = null;
 
 // High-definition road corridor waypoints for realistic dynamic travel simulation along SH-261
 const SH261_CORRIDOR_WAYPOINTS = [
@@ -68,6 +80,116 @@ const esc = s => String(s ?? "").replace(/[&<>'"]/g, c => ({
   "&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"
 }[c]));
 
+function getCSRFToken() {
+  const meta = document.querySelector('meta[name="csrf-token"]');
+  if (meta && meta.content) return meta.content;
+  const match = document.cookie.match(/(?:^|;\s*)roadsafe_csrf=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : "";
+}
+
+function handleAuthRedirect(res) {
+  if (res && res.status === 401) {
+    window.location.href = "/login?next=/dashboard";
+    return true;
+  }
+  return false;
+}
+
+function showToast(message, type = "info", durationMs = 4200) {
+  let container = $("toastContainer");
+  if (!container) {
+    container = document.createElement("div");
+    container.id = "toastContainer";
+    container.className = "toast-container";
+    container.setAttribute("aria-live", "polite");
+    document.body.appendChild(container);
+  }
+  const toast = document.createElement("div");
+  toast.className = `toast-item toast-${type}`;
+  const icon = type === "error" ? "⚠️" : type === "success" ? "✅" : type === "warning" ? "⚡" : "ℹ️";
+  toast.innerHTML = `
+    <span>${icon} ${esc(message)}</span>
+    <button type="button" class="toast-close" aria-label="Dismiss notification">&times;</button>
+  `;
+  const remove = () => {
+    if (toast.parentNode) toast.parentNode.removeChild(toast);
+  };
+  toast.querySelector(".toast-close").addEventListener("click", remove);
+  container.appendChild(toast);
+  if (durationMs > 0) {
+    setTimeout(remove, durationMs);
+  }
+}
+
+function setGpsStatusState(state) {
+  gpsStatusLabel = state;
+  const vehBadge = $("vehicleGpsBadge");
+  if (vehBadge) {
+    vehBadge.textContent = state === "GPS Live" ? "GPS Live" : state;
+  }
+  const topBtn = $("gpsBtn");
+  if (topBtn && !isLocatingTopGps) {
+    if (state === "GPS Live") {
+      topBtn.textContent = "📍 GPS Live";
+      topBtn.classList.add("active");
+    } else if (state === "GPS Unavailable") {
+      topBtn.textContent = "📍 GPS Unavailable";
+      topBtn.classList.remove("active");
+    } else if (state === "Approximate") {
+      topBtn.textContent = "🌐 Approximate";
+      topBtn.classList.remove("active");
+    } else {
+      topBtn.textContent = "📍 Enable GPS";
+      topBtn.classList.remove("active");
+    }
+  }
+  if (!journeyState.isSimulated) {
+    const jBadge = $("journeyTelemetryBadge");
+    const jSrc = $("jGpsSourceTag");
+    if (jBadge) {
+      jBadge.classList.remove("live-gps", "sim-demo", "gps-unavailable", "gps-approx");
+      if (state === "GPS Live") {
+        jBadge.textContent = "📡 GPS Live";
+        jBadge.classList.add("live-gps");
+      } else if (state === "GPS Unavailable") {
+        jBadge.textContent = "⚠️ GPS Unavailable";
+        jBadge.classList.add("gps-unavailable");
+      } else if (state === "Approximate") {
+        jBadge.textContent = "🌐 Approximate";
+        jBadge.classList.add("gps-approx");
+      } else {
+        jBadge.textContent = "📍 Manual Location";
+      }
+    }
+    if (jSrc) jSrc.textContent = state;
+  }
+}
+
+async function tryIpApproximateLocation() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 3500);
+  try {
+    const res = await fetch("https://ipapi.co/json/", { signal: controller.signal });
+    if (!res.ok) return null;
+    const data = await res.json();
+    const lat = Number(data.latitude);
+    const lon = Number(data.longitude);
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      return {
+        latitude: lat,
+        longitude: lon,
+        city: data.city || "Approximate",
+        label: "Approximate"
+      };
+    }
+  } catch (e) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+  return null;
+}
+
 // ============================================================
 // MAPS INITIALIZATION (100% Free OpenStreetMap - No API Key)
 // ============================================================
@@ -97,6 +219,14 @@ function initMaps() {
   hotspotMap = L.map("hotspotMap", { zoomControl: true }).setView([16.2340, 80.5530], 12);
   L.tileLayer(osmTileUrl, tileOptions).addTo(hotspotMap);
   hotspotClusterLayer = L.layerGroup().addTo(hotspotMap);
+
+  // 4. Live Journey Risk Map
+  if ($("journeyMap")) {
+    $("journeyMap").classList.add("map-dark-theme");
+    window.journeyMap = L.map("journeyMap", { zoomControl: true }).setView([12.9716, 77.5946], 9);
+    L.tileLayer(osmTileUrl, tileOptions).addTo(window.journeyMap);
+    window.journeyLayerGroup = L.layerGroup().addTo(window.journeyMap);
+  }
 }
 
 function riskColor(risk) {
@@ -224,7 +354,10 @@ function toggleSimulatedDrive() {
       try {
         await fetch("/api/location", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": getCSRFToken()
+          },
           body: JSON.stringify({
             latitude: lat,
             longitude: lon,
@@ -545,9 +678,13 @@ async function runSimulation() {
   try {
     const res = await fetch("/api/simulate", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": getCSRFToken()
+      },
       body: JSON.stringify(payload)
     });
+    if (handleAuthRedirect(res)) return;
     if (!res.ok) throw new Error(res.status);
     const data = await res.json();
 
@@ -590,6 +727,13 @@ async function runSimulation() {
       $("simCfBenefit").textContent = `Lowers accident probability by ${data.counterfactual.risk_reduction_percent}%, transitioning your safety state to ${data.counterfactual.target_risk}.`;
     } else {
       $("simCounterfactualBox").style.display = "none";
+    }
+
+    if (data.explainability) {
+      lastSimXAI = data.explainability;
+      if (xaiSourceMode === "simulator") {
+        renderXAI(lastSimXAI);
+      }
     }
 
   } catch (e) {
@@ -1207,12 +1351,106 @@ function updateGPSUI(gps) {
 // ============================================================
 // EXPLAINABLE AI (XAI) RENDERING
 // ============================================================
+function setXAIMode(mode) {
+  xaiSourceMode = mode === "simulator" ? "simulator" : "live";
+  if ($("xaiModeLiveBtn")) $("xaiModeLiveBtn").classList.toggle("active", xaiSourceMode === "live");
+  if ($("xaiModeSimBtn")) $("xaiModeSimBtn").classList.toggle("active", xaiSourceMode === "simulator");
+
+  if (xaiSourceMode === "simulator") {
+    if (lastSimXAI) {
+      renderXAI(lastSimXAI);
+    } else {
+      runSimulation();
+    }
+  } else if (lastLiveXAI) {
+    renderXAI(lastLiveXAI);
+  } else {
+    refreshDashboard();
+  }
+}
+
 function renderXAI(xai) {
+  if (!xai) return;
   renderBars("shapBars", xai.shap, true);
   renderBars("limeBars", xai.lime, false);
 
-  $("shapModeBadge").textContent = xai.shap_real ? "REAL SHAP VALUES" : "ESTIMATED SHAP";
-  $("limeModeBadge").textContent = xai.lime_real ? "REAL LIME LOCAL BOUNDARY" : "ESTIMATED LIME";
+  const isSim = xaiSourceMode === "simulator";
+  if ($("shapModeBadge")) {
+    $("shapModeBadge").textContent = isSim
+      ? "SIMULATOR EXACT SHAP"
+      : xai.mode === "real_time_telemetry"
+      ? "LIVE EXACT SHAP"
+      : xai.shap_real
+      ? "REAL SHAP VALUES"
+      : "ESTIMATED SHAP";
+  }
+  if ($("limeModeBadge")) {
+    $("limeModeBadge").textContent = isSim
+      ? "SIMULATOR LOCAL LIME"
+      : xai.mode === "real_time_telemetry"
+      ? "LIVE LOCAL LIME"
+      : xai.lime_real
+      ? "REAL LIME LOCAL BOUNDARY"
+      : "ESTIMATED LIME";
+  }
+
+  // SHAP Waterfall Summary
+  if ($("shapBaseVal") && xai.base_value != null) {
+    $("shapBaseVal").textContent = `${(Number(xai.base_value) * 100).toFixed(1)}%`;
+  }
+  if ($("shapNetVal") && xai.shap_net_impact != null) {
+    const netPct = Number(xai.shap_net_impact) * 100;
+    $("shapNetVal").textContent = `${netPct >= 0 ? "+" : ""}${netPct.toFixed(1)}%`;
+    $("shapNetVal").style.color = netPct >= 0 ? "#ef4444" : "#10b981";
+  }
+  if ($("shapPredVal") && xai.predicted_value != null) {
+    const predPct = Number(xai.predicted_value) * 100;
+    $("shapPredVal").textContent = `${predPct.toFixed(1)}%`;
+    $("shapPredVal").style.color = predPct >= 65 ? "#ef4444" : predPct >= 35 ? "#f59e0b" : "#10b981";
+  }
+
+  // LIME Local Surrogate Summary
+  if ($("limeFidelityVal") && xai.lime_fidelity != null) {
+    $("limeFidelityVal").textContent = Number(xai.lime_fidelity).toFixed(3);
+  }
+  if ($("limeSamplesVal") && xai.lime_samples != null) {
+    $("limeSamplesVal").textContent = String(xai.lime_samples);
+  }
+  if ($("limeClassVal") && xai.lime_predicted_class) {
+    $("limeClassVal").textContent = xai.lime_predicted_class;
+    $("limeClassVal").style.color = riskColor(xai.lime_predicted_class);
+  }
+
+  // Real-Time Telemetry Context Strip
+  const ctx = xai.context || {};
+  if ($("xaiUpdatedAt") && ctx.updated_at) {
+    $("xaiUpdatedAt").textContent = `Synced: ${ctx.updated_at}`;
+  }
+  if ($("xaiLocation") && ctx.city) {
+    const latStr = ctx.latitude != null ? Number(ctx.latitude).toFixed(3) : "--";
+    const lonStr = ctx.longitude != null ? Number(ctx.longitude).toFixed(3) : "--";
+    $("xaiLocation").textContent = `${ctx.city} (${latStr}, ${lonStr})`;
+  }
+  if ($("xaiSpeed") && ctx.speed_kmh != null) {
+    const spd = Math.round(Number(ctx.speed_kmh));
+    const lim = Math.round(Number(ctx.safe_speed_limit_kmh || 40));
+    $("xaiSpeed").textContent = `${spd} / ${lim} km/h`;
+    $("xaiSpeed").style.color = spd > lim ? "#ef4444" : "#10b981";
+  }
+  if ($("xaiWeather") && ctx.weather_condition) {
+    const vis = ctx.visibility_km != null ? Number(ctx.visibility_km).toFixed(1) : "10.0";
+    $("xaiWeather").textContent = `${ctx.weather_condition} • ${vis} km`;
+  }
+  if ($("xaiTraffic") && ctx.congestion_pct != null) {
+    const cong = Math.round(Number(ctx.congestion_pct));
+    $("xaiTraffic").textContent = `${cong}%`;
+    $("xaiTraffic").style.color = cong >= 70 ? "#ef4444" : cong >= 40 ? "#f59e0b" : "#10b981";
+  }
+  if ($("xaiHotspot") && ctx.nearest_hotspot_km != null) {
+    const dist = Number(ctx.nearest_hotspot_km);
+    $("xaiHotspot").textContent = `${dist.toFixed(2)} km`;
+    $("xaiHotspot").style.color = dist <= 1.0 ? "#ef4444" : dist <= 2.5 ? "#f59e0b" : "#10b981";
+  }
 }
 
 function renderBars(containerId, items, isShap) {
@@ -1226,7 +1464,7 @@ function renderBars(containerId, items, isShap) {
 
   const maxVal = Math.max(...items.map(x => Math.abs(Number(x.value))), 0.001);
 
-  container.innerHTML = items.slice(0, 8).map(x => {
+  container.innerHTML = items.slice(0, 10).map(x => {
     const val = Number(x.value);
     const width = Math.max(6, (Math.abs(val) / maxVal) * 100);
     const isPositive = val >= 0;
@@ -1247,18 +1485,54 @@ function renderBars(containerId, items, isShap) {
 // ============================================================
 // GPS HARDWARE BINDINGS
 // ============================================================
+async function handleTopGpsFallback(reasonMsg) {
+  gpsFixReceived = false;
+  const approx = await tryIpApproximateLocation();
+  if (approx) {
+    currentGPS = {
+      latitude: approx.latitude,
+      longitude: approx.longitude,
+      accuracy: 5000,
+      speed: currentGPS.speed || 0,
+      heading: currentGPS.heading || 0,
+      city: approx.city
+    };
+    setGpsStatusState("Approximate");
+    updateGPSUI(currentGPS);
+    if (mainMap) {
+      mainMap.setView([approx.latitude, approx.longitude], 12);
+      mainMap._userMoved = false;
+    }
+    refreshDashboard();
+    showToast("GPS unavailable — using Approximate IP location.", "warning");
+  } else {
+    setGpsStatusState("GPS Unavailable");
+    showToast(reasonMsg || "GPS unavailable — using selected city.", "warning");
+  }
+}
+
 function enableGPS() {
+  if (isLocatingTopGps) return;
+  const btn = $("gpsBtn");
+
   if (!navigator.geolocation) {
-    alert("Geolocation is not supported by your browser.");
+    handleTopGpsFallback("Geolocation is not supported in this browser; using selected city.");
     return;
   }
 
-  $("gpsBtn").textContent = "📍 Locating...";
-  $("gpsBtn").classList.add("active");
+  isLocatingTopGps = true;
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "📍 Locating...";
+    btn.classList.add("active");
+  }
 
   navigator.geolocation.getCurrentPosition(
     position => {
+      isLocatingTopGps = false;
+      if (btn) btn.disabled = false;
       const c = position.coords;
+      gpsFixReceived = true;
       currentGPS = {
         latitude: c.latitude,
         longitude: c.longitude,
@@ -1266,46 +1540,54 @@ function enableGPS() {
         speed: c.speed,
         heading: c.heading
       };
-      $("gpsBtn").textContent = "📍 GPS Active";
+      setGpsStatusState("GPS Live");
       updateGPSUI(currentGPS);
       if (mainMap) {
         mainMap.setView([c.latitude, c.longitude], 14);
         mainMap._userMoved = false;
       }
       refreshDashboard();
+      showToast("GPS Live: location locked.", "success");
       speakAlert("GPS locked. Map centered to your live location.");
+
+      if (gpsWatchId !== null) navigator.geolocation.clearWatch(gpsWatchId);
+      gpsWatchId = navigator.geolocation.watchPosition(
+        async watchPos => {
+          const wc = watchPos.coords;
+          gpsFixReceived = true;
+          setGpsStatusState("GPS Live");
+          const payload = {
+            latitude: wc.latitude,
+            longitude: wc.longitude,
+            accuracy: wc.accuracy,
+            speed: wc.speed,
+            heading: wc.heading
+          };
+          try {
+            const res = await fetch("/api/location", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "X-CSRF-Token": getCSRFToken()
+              },
+              body: JSON.stringify(payload)
+            });
+            if (handleAuthRedirect(res)) return;
+            const d = await res.json();
+            if (d.gps) updateGPSUI(d.gps);
+          } catch (e) {}
+        },
+        err => console.warn("GPS watch warning:", err.message),
+        GEO_OPTIONS
+      );
     },
     err => {
+      isLocatingTopGps = false;
+      if (btn) btn.disabled = false;
       console.warn("GPS error:", err.message);
-      $("gpsBtn").textContent = "📍 GPS Permission Denied";
-      alert("GPS permission was denied or unavailable in this browser session. You can click '🚗 Simulate Drive' or pick a city from 'QUICK CITY FOCUS' to experience live road navigation!");
+      handleTopGpsFallback("GPS unavailable — falling back to selected city.");
     },
-    { enableHighAccuracy: true, timeout: 8000 }
-  );
-
-  if (gpsWatchId !== null) navigator.geolocation.clearWatch(gpsWatchId);
-  gpsWatchId = navigator.geolocation.watchPosition(
-    async position => {
-      const c = position.coords;
-      const payload = {
-        latitude: c.latitude,
-        longitude: c.longitude,
-        accuracy: c.accuracy,
-        speed: c.speed,
-        heading: c.heading
-      };
-      try {
-        const res = await fetch("/api/location", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(payload)
-        });
-        const d = await res.json();
-        if (d.gps) updateGPSUI(d.gps);
-      } catch (e) {}
-    },
-    err => console.warn(err.message),
-    { enableHighAccuracy: true, maximumAge: 0, timeout: 10000 }
+    GEO_OPTIONS
   );
 }
 
@@ -1328,6 +1610,7 @@ async function refreshDashboard() {
     params.append("t", Date.now());
 
     const res = await fetch(`/api/dashboard?${params.toString()}`, { cache: "no-store" });
+    if (handleAuthRedirect(res)) return;
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const d = await res.json();
 
@@ -1338,7 +1621,10 @@ async function refreshDashboard() {
     if (d.traveling_hazard_radar) {
       updateTravelingRadarHUD(d.traveling_hazard_radar, d.hotspots);
     }
-    renderXAI(d.explainability);
+    lastLiveXAI = d.explainability;
+    if (xaiSourceMode === "live") {
+      renderXAI(lastLiveXAI);
+    }
 
     $("status").textContent = "LIVE";
     $("topDot").style.background = "#10b981";
@@ -1352,6 +1638,8 @@ async function refreshDashboard() {
 function focusOnCity(cityName) {
   selectedCity = cityName;
   if ($("citySelect")) $("citySelect").value = cityName;
+  gpsFixReceived = false;
+  setGpsStatusState("Manual Location");
 
   // Highlight active pill
   document.querySelectorAll(".city-pill").forEach(p => {
@@ -1413,6 +1701,7 @@ document.addEventListener("DOMContentLoaded", () => {
         if (mainMap) mainMap.invalidateSize();
         if (routeMap) routeMap.invalidateSize();
         if (hotspotMap) hotspotMap.invalidateSize();
+        if (window.journeyMap) window.journeyMap.invalidateSize();
       }, 100);
     });
   });
@@ -1527,6 +1816,141 @@ document.addEventListener("DOMContentLoaded", () => {
     window.open(`https://www.google.com/maps/search/emergency+hospitals/@${lat},${lon},13z`, "_blank");
   });
 
+  // Explainable AI Studio controls
+  if ($("xaiModeLiveBtn")) {
+    $("xaiModeLiveBtn").addEventListener("click", () => setXAIMode("live"));
+  }
+  if ($("xaiModeSimBtn")) {
+    $("xaiModeSimBtn").addEventListener("click", () => setXAIMode("simulator"));
+  }
+  if ($("xaiRefreshBtn")) {
+    $("xaiRefreshBtn").addEventListener("click", () => {
+      if (xaiSourceMode === "simulator") {
+        runSimulation();
+      } else {
+        refreshDashboard();
+      }
+    });
+  }
+
+  // User Profile Dropdown, Account Settings & Logout
+  const userMenuBtn = $("userMenuBtn");
+  const userDropdown = $("userDropdown");
+  if (userMenuBtn && userDropdown) {
+    userMenuBtn.addEventListener("click", e => {
+      e.stopPropagation();
+      const isOpen = userDropdown.classList.toggle("open");
+      userMenuBtn.setAttribute("aria-expanded", String(isOpen));
+    });
+    document.addEventListener("click", e => {
+      if (!userDropdown.contains(e.target) && !userMenuBtn.contains(e.target)) {
+        userDropdown.classList.remove("open");
+        userMenuBtn.setAttribute("aria-expanded", "false");
+      }
+    });
+  }
+
+  if ($("openAccountSettingsBtn") && $("accountModal")) {
+    $("openAccountSettingsBtn").addEventListener("click", () => {
+      if (userDropdown) userDropdown.classList.remove("open");
+      if ($("accountMsgBox")) {
+        $("accountMsgBox").className = "account-msg-box";
+        $("accountMsgBox").textContent = "";
+      }
+      $("accountModal").classList.add("open");
+    });
+  }
+  if ($("closeAccountModalBtn") && $("accountModal")) {
+    $("closeAccountModalBtn").addEventListener("click", () => {
+      $("accountModal").classList.remove("open");
+    });
+  }
+
+  if ($("profileUpdateForm")) {
+    $("profileUpdateForm").addEventListener("submit", async e => {
+      e.preventDefault();
+      const box = $("accountMsgBox");
+      const full_name = $("acctFullName").value.trim();
+      const mobile_number = $("acctMobile").value.trim();
+      try {
+        const res = await fetch("/api/auth/profile", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": getCSRFToken()
+          },
+          body: JSON.stringify({ full_name, mobile_number })
+        });
+        if (handleAuthRedirect(res)) return;
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          box.className = "account-msg-box err";
+          box.textContent = data.error || "Could not update profile.";
+          return;
+        }
+        box.className = "account-msg-box ok";
+        box.textContent = data.message || "Profile updated.";
+        if (data.user) {
+          if ($("userDisplayName")) $("userDisplayName").textContent = data.user.full_name;
+          if ($("userDropdownName")) $("userDropdownName").textContent = data.user.full_name;
+          if ($("userAvatarInitial")) $("userAvatarInitial").textContent = data.user.full_name.slice(0, 1).toUpperCase();
+        }
+      } catch (err) {
+        box.className = "account-msg-box err";
+        box.textContent = "Network error updating profile.";
+      }
+    });
+  }
+
+  if ($("passwordChangeForm")) {
+    $("passwordChangeForm").addEventListener("submit", async e => {
+      e.preventDefault();
+      const box = $("accountMsgBox");
+      const current_password = $("acctCurrentPw").value;
+      const new_password = $("acctNewPw").value;
+      const confirm_password = $("acctConfirmPw").value;
+      try {
+        const res = await fetch("/api/auth/change-password", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": getCSRFToken()
+          },
+          body: JSON.stringify({ current_password, new_password, confirm_password })
+        });
+        if (handleAuthRedirect(res)) return;
+        const data = await res.json();
+        if (!res.ok || !data.ok) {
+          box.className = "account-msg-box err";
+          box.textContent = data.error || "Could not change password.";
+          return;
+        }
+        box.className = "account-msg-box ok";
+        box.textContent = data.message || "Password updated.";
+        $("passwordChangeForm").reset();
+      } catch (err) {
+        box.className = "account-msg-box err";
+        box.textContent = "Network error changing password.";
+      }
+    });
+  }
+
+  if ($("logoutBtn")) {
+    $("logoutBtn").addEventListener("click", async () => {
+      try {
+        await fetch("/api/auth/logout", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": getCSRFToken()
+          },
+          body: JSON.stringify({})
+        });
+      } catch (e) {}
+      window.location.href = "/login?logged_out=1";
+    });
+  }
+
   // Clocks
   setInterval(() => {
     const timeStr = new Date().toLocaleTimeString();
@@ -1540,4 +1964,940 @@ document.addEventListener("DOMContentLoaded", () => {
 
   // Initial simulation run
   setTimeout(runSimulation, 500);
+
+  // Initialize Live Journey Risk Monitoring module
+  initJourneyModule();
 });
+
+// ============================================================
+// LIVE JOURNEY RISK MONITORING, ROUTING, HYBRID XAI & SUMMARY
+// ============================================================
+const journeyState = {
+  origin: null,
+  destination: null,
+  routes: [],
+  selectedRouteIndex: 0,
+  segments: [],
+  upcomingSegments: [],
+  selectedSegmentId: null,
+  watchId: null,
+  simTimer: null,
+  simIdx: 0,
+  isMonitoring: false,
+  isSimulated: false,
+  voiceEnabled: true,
+  alertedMap: {},
+  alertHistory: [],
+  predictionHistory: [],
+  shapHighlights: [],
+  limeHighlights: [],
+  historicalAnalytics: null,
+  charts: {},
+  vehMarker: null,
+};
+
+function tierColor(tier) {
+  const t = String(tier || "").toUpperCase();
+  if (t === "CRITICAL") return "#ef4444"; // Red
+  if (t === "HIGH") return "#f97316";     // Orange
+  if (t === "MODERATE") return "#eab308"; // Yellow
+  return "#10b981";                       // Green
+}
+
+async function initJourneyModule() {
+  if (!$("journeyPlanForm")) return;
+
+  // Fetch macro historical analytics from 20,000 Indian road accident records
+  try {
+    const res = await fetch("/api/journey/analytics");
+    if (!handleAuthRedirect(res) && res.ok) {
+      const json = await res.json();
+      journeyState.historicalAnalytics = json.historical_analytics;
+      renderJourneyHistoricalCharts(journeyState.historicalAnalytics);
+    }
+  } catch (e) {}
+
+  async function requestJourneyGPS() {
+    if (isLocatingJourneyGps) return;
+    const gpsBtn = $("jUseGpsBtn");
+    const gpsCheck = $("jUseGpsCheck");
+    const originInput = $("jOrigin");
+    const typedOrigin = originInput ? originInput.value.trim() : "";
+
+    const resetGpsButton = () => {
+      isLocatingJourneyGps = false;
+      if (gpsBtn) {
+        gpsBtn.disabled = false;
+        gpsBtn.textContent = "📍 My GPS";
+      }
+    };
+
+    const fallbackSilently = async () => {
+      gpsFixReceived = false;
+      if (gpsCheck) gpsCheck.checked = false;
+      if (typedOrigin) {
+        // Silently fall back to the typed city
+        setGpsStatusState("GPS Unavailable");
+        return;
+      }
+      const approx = await tryIpApproximateLocation();
+      if (approx) {
+        currentGPS.latitude = approx.latitude;
+        currentGPS.longitude = approx.longitude;
+        currentGPS.city = approx.city;
+        if (originInput) originInput.value = `${approx.latitude.toFixed(5)}, ${approx.longitude.toFixed(5)}`;
+        setGpsStatusState("Approximate");
+        showToast("GPS unavailable — using Approximate IP location.", "warning");
+      } else {
+        if (originInput && selectedCity) originInput.value = selectedCity;
+        setGpsStatusState("GPS Unavailable");
+      }
+    };
+
+    if (!navigator.geolocation) {
+      resetGpsButton();
+      await fallbackSilently();
+      return;
+    }
+
+    isLocatingJourneyGps = true;
+    if (gpsBtn) {
+      gpsBtn.disabled = true;
+      gpsBtn.textContent = "Locating...";
+    }
+
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        resetGpsButton();
+        gpsFixReceived = true;
+        const lat = pos.coords.latitude.toFixed(5);
+        const lon = pos.coords.longitude.toFixed(5);
+        currentGPS.latitude = pos.coords.latitude;
+        currentGPS.longitude = pos.coords.longitude;
+        currentGPS.accuracy = pos.coords.accuracy;
+        if (originInput) originInput.value = `${lat}, ${lon}`;
+        if (gpsCheck) gpsCheck.checked = true;
+        setGpsStatusState("GPS Live");
+        showToast("GPS Live: starting location updated.", "success");
+      },
+      async err => {
+        console.warn("Journey GPS error:", err.message);
+        resetGpsButton();
+        await fallbackSilently();
+      },
+      GEO_OPTIONS
+    );
+  }
+
+  $("jUseGpsBtn").addEventListener("click", requestJourneyGPS);
+
+  if ($("jUseGpsCheck")) {
+    $("jUseGpsCheck").addEventListener("change", e => {
+      if (e.target.checked) {
+        requestJourneyGPS();
+      } else if (!gpsFixReceived) {
+        setGpsStatusState("Manual Location");
+      }
+    });
+  }
+
+  if ($("jOrigin")) {
+    $("jOrigin").addEventListener("input", () => {
+      if ($("jUseGpsCheck") && !$("jUseGpsCheck").checked) {
+        setGpsStatusState("Manual Location");
+      }
+    });
+  }
+
+  $("journeyPlanForm").addEventListener("submit", async e => {
+    e.preventDefault();
+    await planJourneyRoute();
+  });
+
+  $("jStartGpsBtn").addEventListener("click", startRealJourneyGPS);
+  $("jSimDriveBtn").addEventListener("click", startSimulatedJourney);
+  $("jStopMonitorBtn").addEventListener("click", stopJourneyMonitoring);
+  $("jRecalcBtn").addEventListener("click", () => {
+    if (journeyState.origin && journeyState.destination) {
+      planJourneyRoute();
+    }
+  });
+
+  $("jVoiceMuteBtn").addEventListener("click", () => {
+    journeyState.voiceEnabled = !journeyState.voiceEnabled;
+    $("jVoiceMuteBtn").classList.toggle("active", journeyState.voiceEnabled);
+    $("jVoiceMuteBtn").textContent = journeyState.voiceEnabled ? "🔊 Voice Alerts: ON" : "🔇 Voice Alerts: MUTED";
+  });
+
+  ["jFilterSearch", "jFilterRoad", "jFilterWeather", "jFilterRisk"].forEach(id => {
+    const el = $(id);
+    if (el) el.addEventListener("input", renderUpcomingHazardsList);
+  });
+
+  $("jCompleteSummaryBtn").addEventListener("click", openJourneySummary);
+  if ($("closeJourneySummaryBtn")) {
+    $("closeJourneySummaryBtn").addEventListener("click", () => $("journeySummaryModal").classList.remove("open"));
+  }
+  if ($("jPrintPdfBtn")) {
+    $("jPrintPdfBtn").addEventListener("click", () => window.print());
+  }
+}
+
+async function planJourneyRoute() {
+  stopJourneyMonitoring();
+  const btn = $("jPlanBtn");
+  btn.disabled = true;
+  btn.textContent = "Analyzing Route & GNN+TF...";
+
+  const useGps = $("jUseGpsCheck").checked && gpsFixReceived && currentGPS && currentGPS.latitude;
+  const payload = {
+    origin: $("jOrigin").value.trim(),
+    destination: $("jDestination").value.trim(),
+    use_gps_origin: Boolean(useGps),
+    gps_lat: currentGPS ? currentGPS.latitude : null,
+    gps_lon: currentGPS ? currentGPS.longitude : null,
+    vehicle_type: $("jVehicleType").value,
+    start_time: $("jStartTime").value,
+  };
+
+  try {
+    const res = await fetch("/api/journey/plan", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": getCSRFToken(),
+      },
+      body: JSON.stringify(payload),
+    });
+    if (handleAuthRedirect(res)) return;
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      showToast(data.error || "Unable to plan journey.", "error");
+      return;
+    }
+
+    journeyState.origin = data.origin;
+    journeyState.destination = data.destination;
+    journeyState.routes = data.routes || [];
+    journeyState.selectedRouteIndex = data.selected_route_index || 0;
+    journeyState.alertedMap = {};
+    journeyState.alertHistory = [];
+    journeyState.predictionHistory = [];
+    journeyState.shapHighlights = [];
+    journeyState.limeHighlights = [];
+
+    if ($("jLiveWeather") && data.weather) {
+      $("jLiveWeather").textContent = `${data.weather.condition} • ${Number(data.weather.temperature).toFixed(0)}°C`;
+    }
+
+    renderJourneyRoutePills();
+    selectJourneyRoute(journeyState.selectedRouteIndex);
+  } catch (err) {
+    showToast("Error communicating with Hybrid GNN–Transformer routing service.", "error");
+  } finally {
+    btn.disabled = false;
+    btn.textContent = "🧭 Analyze Journey Route";
+  }
+}
+
+function renderJourneyRoutePills() {
+  const bar = $("journeyRoutesBar");
+  const wrap = $("journeyRoutePills");
+  if (!bar || !wrap) return;
+  if (!journeyState.routes.length) {
+    bar.style.display = "none";
+    return;
+  }
+  bar.style.display = "flex";
+  wrap.innerHTML = journeyState.routes.map((rt, idx) => `
+    <button type="button" class="j-route-pill ${idx === journeyState.selectedRouteIndex ? "active" : ""}" data-ridx="${idx}">
+      ${esc(rt.route_name)} • ${rt.distance_km} km • ${Math.round(rt.duration_min)} min • Avg Risk ${rt.avg_risk_score}%
+      ${rt.is_ai_safest ? " ⭐ AI SAFEST" : ""}
+    </button>
+  `).join("");
+
+  wrap.querySelectorAll(".j-route-pill").forEach(btn => {
+    btn.addEventListener("click", () => selectJourneyRoute(Number(btn.dataset.ridx)));
+  });
+}
+
+function selectJourneyRoute(idx) {
+  journeyState.selectedRouteIndex = idx;
+  const route = journeyState.routes[idx];
+  if (!route) return;
+
+  document.querySelectorAll(".j-route-pill").forEach(b => {
+    b.classList.toggle("active", Number(b.dataset.ridx) === idx);
+  });
+
+  journeyState.segments = route.segments || [];
+  journeyState.upcomingSegments = [...journeyState.segments];
+
+  if ($("jRemainingKm")) $("jRemainingKm").textContent = `${route.distance_km} km`;
+  if ($("jEtaMin")) $("jEtaMin").textContent = `${Math.round(route.duration_min)} min`;
+  if ($("jMapSummaryChip")) $("jMapSummaryChip").textContent = `${journeyState.segments.length} Segments • Avg ${route.avg_risk_score}%`;
+
+  renderJourneyMap(route);
+  renderUpcomingHazardsList();
+  renderJourneyLiveCharts(journeyState.segments);
+
+  // Explain the highest-risk upcoming segment immediately
+  if (journeyState.segments.length) {
+    const highest = [...journeyState.segments].sort((a, b) => b.predicted_risk_score - a.predicted_risk_score)[0];
+    explainJourneySegment(highest);
+  }
+}
+
+function renderJourneyMap(route) {
+  if (!window.journeyMap || !window.journeyLayerGroup) return;
+  window.journeyLayerGroup.clearLayers();
+  journeyState.vehMarker = null;
+
+  const pts = route.waypoints || [];
+  if (pts.length >= 2) {
+    L.polyline(pts, { color: "#00f2fe", weight: 5, opacity: 0.8 }).addTo(window.journeyLayerGroup);
+    window.journeyMap.fitBounds(pts, { padding: [35, 35] });
+  }
+
+  if (journeyState.origin) {
+    L.marker([journeyState.origin.latitude, journeyState.origin.longitude], {
+      icon: createPinIcon("LOW", false),
+    }).bindPopup(`<b>START:</b> ${esc(journeyState.origin.label)}`).addTo(window.journeyLayerGroup);
+  }
+  if (journeyState.destination) {
+    L.marker([journeyState.destination.latitude, journeyState.destination.longitude], {
+      icon: createPinIcon("HIGH", false),
+    }).bindPopup(`<b>DESTINATION:</b> ${esc(journeyState.destination.label)}`).addTo(window.journeyLayerGroup);
+  }
+
+  (route.segments || []).forEach(seg => {
+    const color = tierColor(seg.risk_tier);
+    const marker = L.circleMarker([seg.latitude, seg.longitude], {
+      radius: seg.risk_tier === "CRITICAL" ? 10 : seg.risk_tier === "HIGH" ? 8 : 7,
+      fillColor: color,
+      color: "#ffffff",
+      weight: 2,
+      fillOpacity: 0.9,
+    }).addTo(window.journeyLayerGroup);
+
+    marker.bindPopup(`
+      <div style="font-family:'Plus Jakarta Sans',sans-serif; min-width:210px;">
+        <b style="color:${color};">${esc(seg.risk_classification)} (${seg.predicted_risk_score}%)</b><br>
+        <strong>${esc(seg.name)}</strong><br>
+        <small>Geometry: ${esc(seg.curve_classification)} (${seg.turning_angle_deg}°)</small><br>
+        <small>Width: ${esc(seg.road_width_label)}</small><br>
+        <small>Weather: ${esc(seg.weather_condition)} • Surface: ${esc(seg.road_surface)}</small><br>
+        <small>History: ${seg.historical_accident_count} crashes in 12km</small>
+      </div>
+    `);
+    marker.on("click", () => explainJourneySegment(seg));
+  });
+}
+
+function renderUpcomingHazardsList() {
+  const container = $("jUpcomingList");
+  if (!container) return;
+
+  const q = ($("jFilterSearch")?.value || "").trim().toLowerCase();
+  const rType = ($("jFilterRoad")?.value || "").toLowerCase();
+  const wType = ($("jFilterWeather")?.value || "").toLowerCase();
+  const riskF = ($("jFilterRisk")?.value || "").toUpperCase();
+
+  let list = [...(journeyState.upcomingSegments || [])];
+  list.sort((a, b) => (a.distance_from_vehicle_km ?? 999) - (b.distance_from_vehicle_km ?? 999));
+
+  list = list.filter(seg => {
+    if (q && !`${seg.name} ${seg.curve_classification} ${seg.road_surface}`.toLowerCase().includes(q)) return false;
+    if (rType && String(seg.road_type || "").toLowerCase() !== rType) return false;
+    if (wType && !String(seg.weather_condition || "").toLowerCase().includes(wType)) return false;
+    if (riskF && String(seg.risk_tier || "").toUpperCase() !== riskF) return false;
+    return true;
+  });
+
+  if (!list.length) {
+    container.innerHTML = `<div style="color:#849bbb; padding:20px; text-align:center;">No road segments match the selected filters.</div>`;
+    return;
+  }
+
+  container.innerHTML = list.map(seg => {
+    const col = tierColor(seg.risk_tier);
+    const selCls = seg.segment_id === journeyState.selectedSegmentId ? "selected" : "";
+    return `
+      <div class="j-hazard-card tier-${esc(seg.risk_tier)} ${selCls}" data-segid="${esc(seg.segment_id)}">
+        <div class="j-hazard-top">
+          <strong>${esc(seg.name)}</strong>
+          <span class="j-risk-tag" style="background:${col};">${esc(seg.risk_classification)} (${seg.predicted_risk_score}%)</span>
+        </div>
+        <div class="j-hazard-specs">
+          <span class="j-spec-chip">📏 ${seg.distance_from_vehicle_km} km away</span>
+          <span class="j-spec-chip">🛣️ ${esc(seg.road_type)} • ${esc(seg.road_width_label)}</span>
+          <span class="j-spec-chip">↪️ ${esc(seg.curve_classification)} (${seg.turning_angle_deg}° / R ${seg.curve_radius_m}m)</span>
+          <span class="j-spec-chip">🌦️ ${esc(seg.weather_condition)} (${seg.weather_visibility_km} km)</span>
+          <span class="j-spec-chip">🧱 ${esc(seg.road_surface)}</span>
+          <span class="j-spec-chip">📊 ${seg.historical_accident_count} local crashes • ${esc(seg.time_pattern_summary)}</span>
+        </div>
+        <div class="j-hazard-meta-row">
+          <span>Safe Speed: ≤ ${seg.safe_speed_limit_kmh} km/h</span>
+          <button type="button" class="j-explain-btn" data-segid="${esc(seg.segment_id)}">🧠 SHAP &amp; LIME</button>
+        </div>
+      </div>
+    `;
+  }).join("");
+
+  container.querySelectorAll(".j-hazard-card").forEach(card => {
+    card.addEventListener("click", () => {
+      const seg = journeyState.upcomingSegments.find(s => s.segment_id === card.dataset.segid)
+        || journeyState.segments.find(s => s.segment_id === card.dataset.segid);
+      if (seg) {
+        if (window.journeyMap) window.journeyMap.setView([seg.latitude, seg.longitude], 13);
+        explainJourneySegment(seg);
+      }
+    });
+  });
+}
+
+async function explainJourneySegment(seg) {
+  if (!seg) return;
+  journeyState.selectedSegmentId = seg.segment_id;
+  renderUpcomingHazardsList();
+
+  $("jExplainTargetSub").textContent = `${seg.name} • ${seg.curve_classification} • Distance ${seg.distance_from_vehicle_km} km`;
+  $("jExplainRiskBadge").textContent = `${seg.risk_classification} (${seg.predicted_risk_score}%)`;
+  $("jExplainRiskBadge").style.background = tierColor(seg.risk_tier);
+  $("jExplainRiskBadge").style.color = "#031122";
+
+  $("jExplainMeta").innerHTML = `
+    <span class="j-spec-chip">🛣️ ${esc(seg.road_width_label)}</span>
+    <span class="j-spec-chip">↪️ Turn ${seg.turning_angle_deg}° (${esc(seg.turn_direction)})</span>
+    <span class="j-spec-chip">🌦️ Live Weather: ${esc(seg.weather_condition)}, ${seg.weather_temp_c}°C, Vis ${seg.weather_visibility_km} km</span>
+    <span class="j-spec-chip">🧱 Surface: ${esc(seg.road_surface)}</span>
+    <span class="j-spec-chip">⏰ ${esc(seg.time_pattern_summary)}</span>
+  `;
+
+  $("jSegmentPrecautions").innerHTML = (seg.precautions || []).map(p => `<li>${esc(p)}</li>`).join("");
+
+  try {
+    const res = await fetch("/api/journey/explain", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": getCSRFToken(),
+      },
+      body: JSON.stringify({ segment: seg }),
+    });
+    if (handleAuthRedirect(res) || !res.ok) return;
+    const data = await res.json();
+    if (!data.ok) return;
+
+    const sh = data.shap;
+    const lm = data.lime;
+
+    $("jShapBase").textContent = `${(sh.base_prediction * 100).toFixed(1)}%`;
+    $("jShapFinal").textContent = `${(sh.final_prediction * 100).toFixed(1)}%`;
+    $("jShapGcn").textContent = `${sh.gcn_spatial_contribution >= 0 ? "+" : ""}${sh.gcn_spatial_contribution.toFixed(4)}`;
+    $("jShapTf").textContent = `${sh.transformer_temporal_contribution >= 0 ? "+" : ""}${sh.transformer_temporal_contribution.toFixed(4)}`;
+    $("jShapNarrative").textContent = sh.narrative;
+
+    $("jLimeR2").textContent = Number(lm.local_fidelity_r2).toFixed(3);
+    $("jLimeClass").textContent = lm.predicted_class;
+
+    renderBars("jShapBars", sh.contributions, true);
+    renderBars("jLimeBars", lm.items, false);
+    renderExplainBarChart("jShapChart", sh.contributions, "SHAP Contribution");
+    renderExplainBarChart("jLimeChart", lm.items.slice(0, 7), "LIME Weight");
+
+    // Store highlights for Journey Summary Report
+    journeyState.shapHighlights = [
+      {
+        segment: seg.name,
+        risk: seg.risk_classification,
+        narrative: sh.narrative,
+        top_factors: sh.contributions.slice(0, 4),
+      },
+      ...journeyState.shapHighlights.filter(x => x.segment !== seg.name),
+    ].slice(0, 4);
+
+    journeyState.limeHighlights = [
+      {
+        segment: seg.name,
+        fidelity_r2: lm.local_fidelity_r2,
+        top_weights: lm.items.slice(0, 5),
+      },
+      ...journeyState.limeHighlights.filter(x => x.segment !== seg.name),
+    ].slice(0, 4);
+  } catch (e) {}
+}
+
+function renderExplainBarChart(canvasId, items, labelTitle) {
+  const ctx = $(canvasId);
+  if (!ctx || !window.Chart || !items || !items.length) return;
+  if (journeyState.charts[canvasId]) journeyState.charts[canvasId].destroy();
+
+  const labels = items.map(i => i.feature.length > 28 ? i.feature.slice(0, 28) + "…" : i.feature);
+  const vals = items.map(i => Number(i.value));
+  const colors = vals.map(v => v >= 0 ? "#ef4444" : "#10b981");
+
+  journeyState.charts[canvasId] = new Chart(ctx, {
+    type: "bar",
+    data: {
+      labels,
+      datasets: [{ label: labelTitle, data: vals, backgroundColor: colors, borderRadius: 4 }],
+    },
+    options: {
+      indexAxis: "y",
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: "#94a3b8", font: { size: 9 } }, grid: { color: "rgba(255,255,255,0.06)" } },
+        y: { ticks: { color: "#cbd5e1", font: { size: 9 } }, grid: { display: false } },
+      },
+    },
+  });
+}
+
+function startRealJourneyGPS() {
+  if (!journeyState.routes.length) {
+    showToast("Please plan a journey route first.", "warning");
+    return;
+  }
+  if (!navigator.geolocation) {
+    gpsFixReceived = false;
+    setGpsStatusState("GPS Unavailable");
+    showToast("Device geolocation is unsupported in this browser. Use 'Simulate Journey (Demo)' instead.", "warning");
+    return;
+  }
+  stopJourneyMonitoring();
+  journeyState.isMonitoring = true;
+  journeyState.isSimulated = false;
+  const startBtn = $("jStartGpsBtn");
+  if (startBtn) {
+    startBtn.disabled = true;
+    startBtn.textContent = "Locating...";
+  }
+
+  let receivedFirstFix = false;
+  journeyState.watchId = navigator.geolocation.watchPosition(
+    pos => {
+      if (!receivedFirstFix) {
+        receivedFirstFix = true;
+        if (startBtn) {
+          startBtn.disabled = false;
+          startBtn.textContent = "📡 GPS Monitor Active";
+          startBtn.classList.add("active");
+        }
+      }
+      gpsFixReceived = true;
+      updateTelemetryBadge(false, true);
+      const spdKmh = pos.coords.speed != null ? pos.coords.speed * 3.6 : 45.0;
+      sendMonitorTick(pos.coords.latitude, pos.coords.longitude, spdKmh, pos.coords.heading || 0, false);
+    },
+    err => {
+      gpsFixReceived = false;
+      if (startBtn) {
+        startBtn.disabled = false;
+        startBtn.textContent = "📡 Start Real GPS Monitor";
+        startBtn.classList.remove("active");
+      }
+      stopJourneyMonitoring();
+      setGpsStatusState("GPS Unavailable");
+      showToast("GPS unavailable — falling back to manual location.", "warning");
+      console.warn("Journey watchPosition error:", err.message);
+    },
+    GEO_OPTIONS
+  );
+}
+
+function startSimulatedJourney() {
+  const rt = journeyState.routes[journeyState.selectedRouteIndex];
+  if (!rt || !rt.waypoints || rt.waypoints.length < 2) {
+    showToast("Please analyze a journey route first.", "warning");
+    return;
+  }
+  stopJourneyMonitoring();
+  journeyState.isMonitoring = true;
+  journeyState.isSimulated = true;
+  journeyState.simIdx = 0;
+  updateTelemetryBadge(true, true);
+
+  const pts = rt.waypoints;
+  const stride = Math.max(1, Math.floor(pts.length / 35));
+
+  journeyState.simTimer = setInterval(() => {
+    if (journeyState.simIdx >= pts.length) {
+      stopJourneyMonitoring();
+      openJourneySummary();
+      return;
+    }
+    const pt = pts[journeyState.simIdx];
+    const nextPt = pts[Math.min(pts.length - 1, journeyState.simIdx + 1)];
+    const hdg = Math.atan2(nextPt[1] - pt[1], nextPt[0] - pt[0]) * 180 / Math.PI;
+    sendMonitorTick(pt[0], pt[1], 52.0, (hdg + 360) % 360, true);
+    journeyState.simIdx += stride;
+  }, 1400);
+}
+
+function stopJourneyMonitoring() {
+  journeyState.isMonitoring = false;
+  journeyState.isSimulated = false;
+  if (journeyState.watchId !== null && navigator.geolocation) {
+    navigator.geolocation.clearWatch(journeyState.watchId);
+    journeyState.watchId = null;
+  }
+  if (journeyState.simTimer) {
+    clearInterval(journeyState.simTimer);
+    journeyState.simTimer = null;
+  }
+  const startBtn = $("jStartGpsBtn");
+  if (startBtn) {
+    startBtn.disabled = false;
+    startBtn.textContent = "📡 Start Real GPS Monitor";
+    startBtn.classList.remove("active");
+  }
+  updateTelemetryBadge(false, false);
+}
+
+function updateTelemetryBadge(isSim, active) {
+  const badge = $("journeyTelemetryBadge");
+  const srcTag = $("jGpsSourceTag");
+  if (!badge) return;
+  badge.classList.remove("live-gps", "sim-demo", "gps-unavailable", "gps-approx");
+  if (isSim && active) {
+    badge.textContent = "🧪 SIMULATED JOURNEY (DEMO — NOT REAL GPS)";
+    badge.classList.add("sim-demo");
+    if (srcTag) srcTag.textContent = "Simulated Demo";
+    return;
+  }
+  if (active && gpsFixReceived) {
+    setGpsStatusState("GPS Live");
+    return;
+  }
+  setGpsStatusState(gpsFixReceived ? "GPS Live" : gpsStatusLabel || "Manual Location");
+}
+
+async function sendMonitorTick(lat, lon, speedKmh, heading, isSimulated) {
+  const route = journeyState.routes[journeyState.selectedRouteIndex];
+  if (!route) return;
+
+  if (window.journeyMap && window.journeyLayerGroup) {
+    if (!journeyState.vehMarker) {
+      journeyState.vehMarker = L.marker([lat, lon], { icon: createPinIcon("USER", true), zIndexOffset: 1000 })
+        .addTo(window.journeyLayerGroup);
+    } else {
+      journeyState.vehMarker.setLatLng([lat, lon]);
+    }
+    journeyState.vehMarker.bindPopup(
+      isSimulated
+        ? `<b>🧪 SIMULATED VEHICLE (DEMO)</b><br>${lat.toFixed(5)}, ${lon.toFixed(5)}`
+        : `<b>📡 REAL VEHICLE GPS</b><br>${lat.toFixed(5)}, ${lon.toFixed(5)}<br>${Math.round(speedKmh)} km/h`
+    );
+  }
+
+  try {
+    const res = await fetch("/api/journey/monitor", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": getCSRFToken(),
+      },
+      body: JSON.stringify({
+        latitude: lat,
+        longitude: lon,
+        speed_kmh: speedKmh,
+        heading,
+        is_simulated: isSimulated,
+        segments: journeyState.segments,
+        waypoints: route.waypoints,
+        destination: journeyState.destination,
+        auto_reroute: !isSimulated,
+        vehicle_type: $("jVehicleType")?.value || "car",
+        alert_config: {
+          ahead_km: 4.0,
+          warn_2km: Number($("jAlert2km")?.value || 2.0),
+          warn_1km: Number($("jAlert1km")?.value || 1.0),
+          immediate_km: Number($("jAlertImmKm")?.value || 0.45),
+        },
+      }),
+    });
+    if (handleAuthRedirect(res) || !res.ok) return;
+    const data = await res.json();
+    if (!data.ok) return;
+
+    if (data.recalculated_route) {
+      journeyState.routes[journeyState.selectedRouteIndex] = {
+        ...journeyState.routes[journeyState.selectedRouteIndex],
+        ...data.recalculated_route,
+      };
+      journeyState.segments = data.recalculated_route.segments || [];
+      renderJourneyMap(journeyState.routes[journeyState.selectedRouteIndex]);
+    }
+
+    const mon = data.monitoring;
+    journeyState.upcomingSegments = mon.upcoming_hazards || journeyState.segments;
+    renderUpcomingHazardsList();
+
+    $("jProgressPct").textContent = `${mon.route_progress_pct}%`;
+    $("jRemainingKm").textContent = `${mon.remaining_km} km`;
+    $("jEtaMin").textContent = `${Math.round(mon.eta_remaining_min)} min`;
+    $("jDeviationKm").textContent = `${mon.deviation_km} km${mon.route_deviated ? " (Off Route)" : ""}`;
+    $("jProgressBar").style.width = `${mon.route_progress_pct}%`;
+
+    if (data.weather && $("jLiveWeather")) {
+      $("jLiveWeather").textContent = `${data.weather.condition} • ${Number(data.weather.temperature).toFixed(0)}°C`;
+    }
+
+    if (mon.nearest_hazard) {
+      journeyState.predictionHistory.push({
+        time: new Date().toLocaleTimeString(),
+        segment: mon.nearest_hazard.name,
+        distance_km: mon.nearest_hazard.distance_from_vehicle_km,
+        risk: mon.nearest_hazard.risk_classification,
+        score: mon.nearest_hazard.predicted_risk_score,
+      });
+    }
+
+    processDistanceAlerts(mon.active_alerts || []);
+  } catch (e) {}
+}
+
+function processDistanceAlerts(alerts) {
+  const banner = $("jActiveAlertBanner");
+  const title = $("jAlertTitle");
+  const sub = $("jAlertSub");
+  const chip = $("jAlertSeverityChip");
+
+  if (!alerts.length) {
+    banner.className = "journey-active-alert";
+    title.textContent = "Monitoring route segments ahead — no immediate hazards within configured alert threshold.";
+    sub.textContent = "Note: Distance warnings assist situational awareness and do not guarantee collision avoidance.";
+    chip.textContent = "CLEAR";
+    return;
+  }
+
+  const top = alerts[0];
+  banner.className = `journey-active-alert sev-${top.severity}`;
+  title.textContent = `${top.category}: ${top.hazard_name} (${top.distance_km} km) — ${top.risk_classification} (${top.risk_score}%)`;
+  sub.textContent = `Factors: ${top.contributing_factors.join(" • ") || "Geometry & traffic"} | Precaution: ${top.recommended_precaution}`;
+  chip.textContent = top.severity;
+
+  // Deduplicate repeated alerts for same segment unless severity/risk escalates
+  const prevSev = journeyState.alertedMap[top.segment_id];
+  const rank = { INFO: 1, MODERATE: 2, HIGH: 3, CRITICAL: 4 };
+  if (!prevSev || rank[top.severity] > rank[prevSev]) {
+    journeyState.alertedMap[top.segment_id] = top.severity;
+    const entry = `[${new Date().toLocaleTimeString()}] ${top.category} — ${top.hazard_name} (${top.risk_classification}): ${top.recommended_precaution}`;
+    journeyState.alertHistory.unshift(entry);
+    $("jAlertHistoryList").innerHTML = journeyState.alertHistory.slice(0, 12).map(x => `<li>${esc(x)}</li>`).join("");
+
+    if (journeyState.voiceEnabled) {
+      speakAlert(`${top.category}. ${top.hazard_name}, ${top.risk_classification}. ${top.recommended_precaution}`);
+    }
+  }
+}
+
+function renderJourneyLiveCharts(segments) {
+  if (!window.Chart || !segments || !segments.length) return;
+
+  if (journeyState.charts.jDistRiskChart) journeyState.charts.jDistRiskChart.destroy();
+  journeyState.charts.jDistRiskChart = new Chart($("jDistRiskChart"), {
+    type: "line",
+    data: {
+      labels: segments.map(s => `${s.route_km} km`),
+      datasets: [{
+        label: "Predicted Risk % (Hybrid Model)",
+        data: segments.map(s => s.predicted_risk_score),
+        borderColor: "#00f2fe",
+        backgroundColor: "rgba(0, 242, 254, 0.14)",
+        fill: true,
+        tension: 0.3,
+        pointBackgroundColor: segments.map(s => tierColor(s.risk_tier)),
+        pointRadius: 5,
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { display: false } },
+      scales: {
+        x: { ticks: { color: "#94a3b8", font: { size: 9 } }, grid: { display: false } },
+        y: { min: 0, max: 100, ticks: { color: "#94a3b8" }, grid: { color: "rgba(255,255,255,0.06)" } },
+      },
+    },
+  });
+
+  const counts = { LOW: 0, MODERATE: 0, HIGH: 0, CRITICAL: 0 };
+  segments.forEach(s => { counts[s.risk_tier] = (counts[s.risk_tier] || 0) + 1; });
+  if (journeyState.charts.jSegDistChart) journeyState.charts.jSegDistChart.destroy();
+  journeyState.charts.jSegDistChart = new Chart($("jSegDistChart"), {
+    type: "doughnut",
+    data: {
+      labels: ["Low Risk", "Moderate Risk", "High Risk", "Critical Risk"],
+      datasets: [{
+        data: [counts.LOW, counts.MODERATE, counts.HIGH, counts.CRITICAL],
+        backgroundColor: ["#10b981", "#eab308", "#f97316", "#ef4444"],
+        borderColor: "#060d1c",
+      }],
+    },
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: { legend: { position: "right", labels: { color: "#cbd5e1", font: { size: 10 } } } },
+    },
+  });
+}
+
+function renderJourneyHistoricalCharts(stats) {
+  if (!window.Chart || !stats) return;
+
+  if (journeyState.charts.jNarrowWideChart && stats.narrow_vs_wide) {
+    journeyState.charts.jNarrowWideChart.destroy();
+  }
+  if (stats.narrow_vs_wide && $("jNarrowWideChart")) {
+    journeyState.charts.jNarrowWideChart = new Chart($("jNarrowWideChart"), {
+      type: "bar",
+      data: {
+        labels: stats.narrow_vs_wide.map(x => x.category),
+        datasets: [
+          { label: "Avg Risk %", data: stats.narrow_vs_wide.map(x => x.avg_risk_pct), backgroundColor: "#00f2fe" },
+          { label: "High Risk Share %", data: stats.narrow_vs_wide.map(x => x.high_risk_pct), backgroundColor: "#f97316" },
+        ],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { labels: { color: "#cbd5e1", font: { size: 9 } } } },
+        scales: {
+          x: { ticks: { color: "#cbd5e1", font: { size: 9 } }, grid: { display: false } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(255,255,255,0.06)" } },
+        },
+      },
+    });
+  }
+
+  if (journeyState.charts.jGeomWeatherChart) journeyState.charts.jGeomWeatherChart.destroy();
+  if ($("jGeomWeatherChart")) {
+    const gwLabels = [
+      ...(stats.road_type_stats || []).map(x => x.road_type),
+      ...(stats.weather_stats || []).map(x => x.weather),
+    ];
+    const gwData = [
+      ...(stats.road_type_stats || []).map(x => x.avg_risk_pct),
+      ...(stats.weather_stats || []).map(x => x.avg_risk_pct),
+    ];
+    journeyState.charts.jGeomWeatherChart = new Chart($("jGeomWeatherChart"), {
+      type: "bar",
+      data: {
+        labels: gwLabels,
+        datasets: [{
+          label: "Historical Avg Risk %",
+          data: gwData,
+          backgroundColor: ["#3b82f6", "#8b5cf6", "#06b6d4", "#10b981", "#f59e0b", "#ef4444"],
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { color: "#cbd5e1", font: { size: 9 } }, grid: { display: false } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(255,255,255,0.06)" } },
+        },
+      },
+    });
+  }
+
+  if (stats.time_comparison && $("jTimeCompareBadges")) {
+    const tc = stats.time_comparison;
+    $("jTimeCompareBadges").innerHTML = `
+      <span class="j-time-pill">🌅 Morning Peak (${tc.morning_peak.window}): <b>${tc.morning_peak.count}</b> cases (${tc.morning_peak.avg_risk_pct}% avg risk)</span>
+      <span class="j-time-pill">🌆 Evening Peak (${tc.evening_peak.window}): <b>${tc.evening_peak.count}</b> cases (${tc.evening_peak.avg_risk_pct}% avg risk)</span>
+      <span class="j-time-pill">🕕 6 PM Window (${tc.six_pm.window}): <b>${tc.six_pm.count}</b> cases (${tc.six_pm.avg_risk_pct}% avg risk)</span>
+      <span class="j-time-pill">🌙 Night (${tc.night.window}): <b>${tc.night.count}</b> cases (${tc.night.avg_risk_pct}% avg risk)</span>
+    `;
+  }
+
+  if (journeyState.charts.jHourlyHistChart) journeyState.charts.jHourlyHistChart.destroy();
+  if (stats.hourly_stats && $("jHourlyHistChart")) {
+    journeyState.charts.jHourlyHistChart = new Chart($("jHourlyHistChart"), {
+      type: "bar",
+      data: {
+        labels: stats.hourly_stats.map(x => x.label),
+        datasets: [{
+          label: "Historical Accidents",
+          data: stats.hourly_stats.map(x => x.count),
+          backgroundColor: stats.hourly_stats.map(x => x.avg_risk_pct >= 55 ? "#ef4444" : "#38bdf8"),
+        }],
+      },
+      options: {
+        responsive: true,
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: {
+          x: { ticks: { color: "#cbd5e1", font: { size: 9 } }, grid: { display: false } },
+          y: { ticks: { color: "#94a3b8" }, grid: { color: "rgba(255,255,255,0.06)" } },
+        },
+      },
+    });
+  }
+}
+
+async function openJourneySummary() {
+  const route = journeyState.routes[journeyState.selectedRouteIndex];
+  if (!route) {
+    showToast("Analyze a journey route first to generate a Journey Summary Report.", "warning");
+    return;
+  }
+
+  try {
+    const res = await fetch("/api/journey/summary", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": getCSRFToken(),
+      },
+      body: JSON.stringify({
+        origin_label: journeyState.origin?.label || $("jOrigin").value,
+        destination_label: journeyState.destination?.label || $("jDestination").value,
+        total_distance_km: route.distance_km,
+        duration_min: route.duration_min,
+        segments: journeyState.segments,
+        prediction_history: journeyState.predictionHistory,
+        shap_highlights: journeyState.shapHighlights,
+        lime_highlights: journeyState.limeHighlights,
+      }),
+    });
+    if (handleAuthRedirect(res) || !res.ok) return;
+    const data = await res.json();
+    const s = data.summary;
+
+    $("journeySummaryBody").innerHTML = `
+      <div class="jsum-grid">
+        <div class="jsum-stat"><span>TOTAL DISTANCE</span><strong>${s.total_distance_km} km</strong></div>
+        <div class="jsum-stat"><span>TRAVEL DURATION</span><strong>${s.travel_duration_min} min</strong></div>
+        <div class="jsum-stat"><span>HIGH / CRITICAL SEGMENTS</span><strong style="color:#ef4444;">${s.high_risk_count}</strong></div>
+        <div class="jsum-stat"><span>MODERATE SEGMENTS</span><strong style="color:#eab308;">${s.moderate_risk_count}</strong></div>
+      </div>
+      <div class="jsum-section">
+        <h4>ROUTE &amp; ENVIRONMENT</h4>
+        <p><b>Origin:</b> ${esc(s.origin)} &nbsp;→&nbsp; <b>Destination:</b> ${esc(s.destination)}</p>
+        <p><b>Hazards Detected:</b> ${esc((s.hazard_types_detected || []).join(", ") || "Standard Corridor")}</p>
+        <p><b>Weather Encountered:</b> ${esc((s.weather_conditions_encountered || []).join(" | ") || "N/A")}</p>
+      </div>
+      <div class="jsum-section">
+        <h4>AI-RECOMMENDED SAFETY PRECAUTIONS</h4>
+        <ul style="padding-left:18px;">${(s.recommended_precautions || []).map(p => `<li>${esc(p)}</li>`).join("")}</ul>
+      </div>
+      <div class="jsum-section">
+        <h4>KEY SHAP EXPLANATIONS (HYBRID GNN–TRANSFORMER)</h4>
+        ${(s.shap_explanations || []).map(x => `<p><b>${esc(x.segment)} (${esc(x.risk)}):</b> ${esc(x.narrative)}</p>`).join("")}
+      </div>
+      <div class="jsum-section">
+        <h4>KEY LIME LOCAL EXPLANATIONS</h4>
+        ${(s.lime_explanations || []).map(x => `<p><b>${esc(x.segment)} (R² ${x.fidelity_r2}):</b> ${(x.top_weights || []).map(w => `${esc(w.feature)} (${w.value >= 0 ? "+" : ""}${w.value})`).join(", ")}</p>`).join("")}
+      </div>
+    `;
+    $("journeySummaryModal").classList.add("open");
+  } catch (e) {
+    showToast("Could not generate journey summary report.", "error");
+  }
+}

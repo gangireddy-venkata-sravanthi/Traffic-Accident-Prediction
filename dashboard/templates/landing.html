@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ROADSAFE AI | Hybrid GNN–Transformer Explainable Road Accident Risk Platform</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="{{ url_for('static', filename='auth.css') }}">
+</head>
+<body>
+<div class="highway-backdrop"></div>
+<div class="page-shell">
+
+  <header class="landing-nav">
+    <a href="/" class="brand-row">
+      <div class="logo-badge">🚦</div>
+      <div>
+        <div class="brand-title">ROADSAFE <span>AI</span></div>
+        <div class="brand-sub">Hybrid GNN–Transformer • SHAP &amp; LIME XAI</div>
+      </div>
+    </a>
+    <div class="nav-actions">
+      <span class="nav-link-pill">{{ user_badge }}</span>
+      <a href="{{ auth_secondary_href }}" class="btn btn-outline">{{ auth_secondary_label }}</a>
+      <a href="{{ auth_primary_href }}" class="btn btn-primary">{{ auth_primary_label }}</a>
+    </div>
+  </header>
+
+  <section class="hero-section">
+    <div>
+      <div class="hero-chip">🛰️ AUTONOMOUS ROAD SAFETY INTELLIGENCE</div>
+      <h1 class="hero-title">ROADSAFE <span style="color:#00f2fe;">AI</span></h1>
+      <p class="hero-subtitle">Hybrid GNN–Transformer for Explainable Road Accident Risk Prediction Using SHAP and LIME.</p>
+      <p class="hero-intro">
+        ROADSAFE AI is an intelligent road safety platform that predicts accident risk using road geometry, weather, road conditions, traffic, and historical accident patterns. It provides explainable predictions using SHAP and LIME and recommends preventive safety measures during journeys.
+      </p>
+      <div class="hero-cta">
+        <a href="/login" class="btn btn-primary">🔐 Login to Dashboard</a>
+        <a href="/register" class="btn btn-outline">✨ Create Account</a>
+        <a href="#features" class="btn btn-outline">🧠 Explore Architecture</a>
+      </div>
+      <div class="hero-metrics">
+        <div class="metric-card">
+          <strong>GCN + TF</strong>
+          <span>128-D Spatial-Temporal Fusion</span>
+        </div>
+        <div class="metric-card">
+          <strong>SHAP &amp; LIME</strong>
+          <span>Real-Time Explainable AI</span>
+        </div>
+        <div class="metric-card">
+          <strong>20,000+</strong>
+          <span>Indian Highway &amp; Urban Records</span>
+        </div>
+      </div>
+    </div>
+
+    <div class="hero-visual-card">
+      <div class="highway-svg-wrap">
+        <svg viewBox="0 0 520 340" width="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Highway Radar and Vehicle Risk Telemetry Illustration">
+          <defs>
+            <linearGradient id="skyGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#050d1f"/>
+              <stop offset="100%" stop-color="#0b1f3f"/>
+            </linearGradient>
+            <linearGradient id="roadGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#0e1b33"/>
+              <stop offset="100%" stop-color="#060c18"/>
+            </linearGradient>
+            <linearGradient id="beamGrad" x1="0" y1="1" x2="0" y2="0">
+              <stop offset="0%" stop-color="#00f2fe" stop-opacity="0.45"/>
+              <stop offset="100%" stop-color="#00f2fe" stop-opacity="0"/>
+            </linearGradient>
+          </defs>
+          <rect width="520" height="340" fill="url(#skyGrad)"/>
+          <circle cx="420" cy="68" r="46" fill="none" stroke="#00f2fe" stroke-opacity="0.22" stroke-dasharray="5 5"/>
+          <circle cx="420" cy="68" r="24" fill="none" stroke="#00f2fe" stroke-opacity="0.45"/>
+          <circle cx="420" cy="68" r="6" fill="#00f2fe"/>
+          <!-- Highway skyline & hills -->
+          <path d="M0 175 L80 140 L165 168 L260 132 L365 162 L450 138 L520 165 L520 190 L0 190 Z" fill="#091731"/>
+          <!-- Perspective Highway -->
+          <polygon points="215,180 305,180 485,340 35,340" fill="url(#roadGrad)" stroke="#1e3a5f" stroke-width="2"/>
+          <line x1="215" y1="180" x2="35" y2="340" stroke="#00f2fe" stroke-width="2.5" stroke-opacity="0.65"/>
+          <line x1="305" y1="180" x2="485" y2="340" stroke="#00f2fe" stroke-width="2.5" stroke-opacity="0.65"/>
+          <line x1="260" y1="185" x2="260" y2="340" stroke="#f59e0b" stroke-width="3" stroke-dasharray="14 12"/>
+          <!-- Sensor radar cone from vehicle -->
+          <polygon points="260,256 175,180 345,180" fill="url(#beamGrad)"/>
+          <!-- Connected vehicle silhouette -->
+          <rect x="220" y="252" width="80" height="36" rx="10" fill="#0ea5e9" stroke="#e0f2fe" stroke-width="1.5"/>
+          <rect x="230" y="258" width="60" height="14" rx="4" fill="#06162d"/>
+          <circle cx="235" cy="290" r="8" fill="#030712" stroke="#00f2fe" stroke-width="2"/>
+          <circle cx="285" cy="290" r="8" fill="#030712" stroke="#00f2fe" stroke-width="2"/>
+          <!-- Hotspot node indicator -->
+          <circle cx="298" cy="202" r="14" fill="#ef4444" fill-opacity="0.24" stroke="#ef4444" stroke-width="1.5"/>
+          <circle cx="298" cy="202" r="5" fill="#ef4444"/>
+          <!-- Telemetry HUD overlays -->
+          <rect x="22" y="22" width="190" height="62" rx="10" fill="#071225" fill-opacity="0.88" stroke="#00f2fe" stroke-opacity="0.35"/>
+          <text x="34" y="44" fill="#00f2fe" font-size="10" font-family="monospace" font-weight="bold">GNN + TRANSFORMER</text>
+          <text x="34" y="62" fill="#f8fafc" font-size="13" font-family="sans-serif" font-weight="bold">LIVE RISK RADAR</text>
+          <text x="34" y="76" fill="#94a3b8" font-size="10" font-family="monospace">SHAP + LIME ACTIVE</text>
+        </svg>
+      </div>
+      <div class="visual-caption">
+        <span>Real-Time Journey Telemetry &amp; Blackspot Protection</span>
+        <b>● MODEL READY</b>
+      </div>
+    </div>
+  </section>
+
+  <section class="content-section" id="features">
+    <div class="section-head">
+      <h2>Core Intelligence &amp; Safety Modules</h2>
+      <p>Every predictive and explainability module is protected behind secure authentication.</p>
+    </div>
+    <div class="features-grid">
+      <article class="feature-card">
+        <div class="feature-icon">🕸️</div>
+        <h3>Hybrid GCN + Transformer</h3>
+        <p>Combines Graph Convolutional road topology embeddings with Multi-Head Transformer temporal patterns and XGBoost risk calibration.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon">🧠</div>
+        <h3>Real-Time SHAP &amp; LIME</h3>
+        <p>Computes exact Shapley feature attributions and weighted local LIME surrogate explanations dynamically from live journey conditions.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon">📡</div>
+        <h3>Live Journey Risk Radar</h3>
+        <p>Monitors speed vs. safe speed limits, weather, traffic density, road geometry, and upcoming accident-prone blackspots in real time.</p>
+      </article>
+      <article class="feature-card">
+        <div class="feature-icon">🛡️</div>
+        <h3>Preventive Safety Measures</h3>
+        <p>Generates actionable counterfactual speed advisories, defensive driving checklists, safer route alternatives, and emergency SOS tools.</p>
+      </article>
+    </div>
+  </section>
+
+  <section class="content-section" id="about">
+    <div class="about-panel">
+      <div>
+        <div class="hero-chip" style="margin-bottom:12px;">📘 ABOUT THE PROJECT</div>
+        <h2 style="font-size:24px; margin-bottom:10px;">Explainable AI for Safer Indian Highways</h2>
+        <p style="font-size:13.5px; color:#8aa2c4; margin-bottom:14px;">
+          ROADSAFE AI bridges high-accuracy deep spatial-temporal prediction with transparent human-readable explanations. By pairing Graph Neural Networks, Transformer attention, OpenWeatherMap &amp; TomTom telemetry, and SHAP + LIME interpretability, drivers and safety analysts know not only <em>what</em> the risk level is, but <em>why</em> and <em>how</em> to reduce it immediately.
+        </p>
+        <div class="hero-cta" style="margin-bottom:0;">
+          <a href="/login" class="btn btn-primary">Sign In Now</a>
+          <a href="/register" class="btn btn-outline">Register Driver / Analyst Account</a>
+        </div>
+      </div>
+      <div class="workflow-list">
+        <div class="workflow-step"><span>1</span>Authenticate securely via salted password hashing &amp; CSRF-protected session</div>
+        <div class="workflow-step"><span>2</span>Monitor live GPS, weather, traffic congestion, and blackspot proximity</div>
+        <div class="workflow-step"><span>3</span>Inspect Hybrid GNN–Transformer risk scores with SHAP &amp; LIME drivers</div>
+        <div class="workflow-step"><span>4</span>Follow real-time preventive safety recommendations &amp; safer corridors</div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="landing-footer">
+    ROADSAFE AI • Hybrid GNN–Transformer for Explainable Road Accident Risk Prediction Using SHAP and LIME
+  </footer>
+
+</div>
+</body>
+</html>
