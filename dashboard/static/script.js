@@ -812,6 +812,9 @@ async function loadRoutes() {
       pill.addEventListener("click", () => {
         document.querySelectorAll(".corridor-pill").forEach(p => p.classList.remove("active"));
         pill.classList.add("active");
+        if ($("srOrigin") && pill.dataset.origin) $("srOrigin").value = pill.dataset.origin;
+        if ($("srDestination") && pill.dataset.dest) $("srDestination").value = pill.dataset.dest;
+        if ($("srUseGpsCheck")) $("srUseGpsCheck").checked = false;
         renderSelectedCorridor(pill.dataset.id);
       });
     });
@@ -822,16 +825,150 @@ async function loadRoutes() {
   } catch (e) {
     console.error("Error loading routes:", e);
   }
+
+  setupSaferRouteSearch();
+}
+
+function setupSaferRouteSearch() {
+  const form = $("saferRouteForm");
+  if (form) {
+    form.addEventListener("submit", async e => {
+      e.preventDefault();
+      await searchSaferRoute();
+    });
+  }
+
+  const gpsBtn = $("srUseGpsBtn");
+  const gpsCheck = $("srUseGpsCheck");
+  const requestSrGps = () => {
+    if (!navigator.geolocation) {
+      if (gpsCheck) gpsCheck.checked = false;
+      showToast("Geolocation is unavailable in this browser.", "warning");
+      return;
+    }
+    if (gpsBtn) {
+      gpsBtn.disabled = true;
+      gpsBtn.textContent = "Locating...";
+    }
+    navigator.geolocation.getCurrentPosition(
+      pos => {
+        if (gpsBtn) {
+          gpsBtn.disabled = false;
+          gpsBtn.textContent = "📍 My GPS";
+        }
+        gpsFixReceived = true;
+        currentGPS.latitude = pos.coords.latitude;
+        currentGPS.longitude = pos.coords.longitude;
+        if ($("srOrigin")) $("srOrigin").value = `${pos.coords.latitude.toFixed(5)}, ${pos.coords.longitude.toFixed(5)}`;
+        if (gpsCheck) gpsCheck.checked = true;
+        showToast("GPS Live: Safer Route starting location updated.", "success");
+      },
+      () => {
+        if (gpsBtn) {
+          gpsBtn.disabled = false;
+          gpsBtn.textContent = "📍 My GPS";
+        }
+        if (gpsCheck) gpsCheck.checked = false;
+        showToast("GPS unavailable — enter starting city manually.", "warning");
+      },
+      GEO_OPTIONS
+    );
+  };
+
+  if (gpsBtn) gpsBtn.addEventListener("click", requestSrGps);
+  if (gpsCheck) {
+    gpsCheck.addEventListener("change", e => {
+      if (e.target.checked) requestSrGps();
+    });
+  }
+
+  if ($("srOpenJourneyBtn")) {
+    $("srOpenJourneyBtn").addEventListener("click", () => {
+      const originVal = ($("srOrigin")?.value || "").trim();
+      const destVal = ($("srDestination")?.value || "").trim();
+      if ($("jOrigin") && originVal) $("jOrigin").value = originVal;
+      if ($("jDestination") && destVal) $("jDestination").value = destVal;
+      if ($("jVehicleType") && $("srVehicleType")) $("jVehicleType").value = $("srVehicleType").value;
+      if ($("jStartTime") && $("srStartTime")) $("jStartTime").value = $("srStartTime").value;
+      const journeyNav = document.querySelector('.nav[data-tab="journey"]');
+      if (journeyNav) journeyNav.click();
+      planJourneyRoute();
+    });
+  }
+}
+
+async function searchSaferRoute() {
+  const btn = $("srSearchBtn");
+  const origin = ($("srOrigin")?.value || "").trim();
+  const destination = ($("srDestination")?.value || "").trim();
+  if (!origin || !destination) {
+    showToast("Please enter both starting location and destination.", "warning");
+    return;
+  }
+
+  if (btn) {
+    btn.disabled = true;
+    btn.textContent = "Searching Safe Paths...";
+  }
+
+  const useGps = Boolean($("srUseGpsCheck")?.checked && gpsFixReceived && currentGPS?.latitude);
+  try {
+    const res = await fetch("/api/routes/search", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": getCSRFToken(),
+      },
+      body: JSON.stringify({
+        origin,
+        destination,
+        use_gps_origin: useGps,
+        gps_lat: currentGPS ? currentGPS.latitude : null,
+        gps_lon: currentGPS ? currentGPS.longitude : null,
+        vehicle_type: $("srVehicleType")?.value || "car",
+        start_time: $("srStartTime")?.value || "18:00",
+      }),
+    });
+    if (handleAuthRedirect(res)) return;
+    const data = await res.json();
+    if (!res.ok || !data.ok || !data.route) {
+      showToast(data.error || "Unable to find safer route for those locations.", "error");
+      return;
+    }
+
+    document.querySelectorAll(".corridor-pill").forEach(p => p.classList.remove("active"));
+    renderRouteObject(data.route, data.route.source === "osrm_live" ? "OSRM LIVE + GNN" : "HYBRID AI CORRIDOR");
+    showToast(`Safer Route AI compared paths for ${data.route.name}.`, "success", 3200);
+  } catch (err) {
+    showToast("Error searching safer routes.", "error");
+  } finally {
+    if (btn) {
+      btn.disabled = false;
+      btn.textContent = "🧭 Find Safer Route";
+    }
+  }
 }
 
 function renderSelectedCorridor(corridorId) {
   const route = routesData.find(r => r.id === corridorId) || routesData[0];
   if (!route) return;
+  renderRouteObject(route, "PRESET CORRIDOR");
+}
+
+function renderRouteObject(route, badgeText = "PRESET CORRIDOR") {
+  if (!route) return;
+
+  const badgeEl = $("srRouteSourceBadge");
+  if (badgeEl) {
+    badgeEl.textContent = badgeText;
+    badgeEl.classList.toggle("live-gps", badgeText.includes("OSRM"));
+  }
 
   // Fastest
+  const fMin = Math.round(Number(route.fastest.duration_min || 0));
   $("fastestName").textContent = route.fastest.name;
   $("fastestDist").textContent = `${route.fastest.distance_km} km`;
-  $("fastestTime").textContent = `${Math.floor(route.fastest.duration_min / 60)}h ${route.fastest.duration_min % 60}m`;
+  $("fastestTime").textContent = `${Math.floor(fMin / 60)}h ${fMin % 60}m`;
   $("fastestHotspots").textContent = `${route.fastest.hotspot_count} Hotspots`;
   $("fastestAccidents").textContent = `${route.fastest.accidents_history} Cases`;
   $("fastestRiskBadge").textContent = `${route.fastest.risk_level} RISK (${route.fastest.risk_score}%)`;
@@ -839,16 +976,17 @@ function renderSelectedCorridor(corridorId) {
   $("fastestCaution").textContent = `⚠️ ${route.fastest.caution}`;
 
   // Safest
+  const sMin = Math.round(Number(route.safest.duration_min || 0));
   $("safestName").textContent = route.safest.name;
   $("safestDist").textContent = `${route.safest.distance_km} km`;
-  $("safestTime").textContent = `${Math.floor(route.safest.duration_min / 60)}h ${route.safest.duration_min % 60}m`;
+  $("safestTime").textContent = `${Math.floor(sMin / 60)}h ${sMin % 60}m`;
   $("safestHotspots").textContent = `${route.safest.hotspot_count} Hotspots`;
   $("safestAccidents").textContent = `${route.safest.accidents_history} Cases`;
   $("safestRiskBadge").textContent = `${route.safest.risk_level} RISK (${route.safest.risk_score}%)`;
   $("safestRiskBadge").style.background = riskColor(route.safest.risk_level);
   $("safestBenefit").textContent = `🛡️ ${route.safest.benefit}`;
 
-  const delta = Math.round(route.fastest.risk_score - route.safest.risk_score);
+  const delta = Math.max(0, Math.round(Number(route.fastest.risk_score) - Number(route.safest.risk_score)));
   $("routeDeltaBadge").textContent = `+${delta}% SAFER ALTERNATIVE`;
 
   // Draw on Route Map

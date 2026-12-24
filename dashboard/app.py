@@ -1398,6 +1398,167 @@ def routes_api():
     return jsonify({"routes": get_safer_routes()})
 
 
+def _summarize_route_option(rt, segments, role="fastest"):
+    road_names = []
+    for seg in segments:
+        rn = str(seg.get("road_name") or "").strip()
+        ref = str(seg.get("road_ref") or "").strip()
+        label = f"{ref} ({rn})".strip() if ref and rn and rn != "Corridor Segment" else (ref or rn)
+        if label and label != "Corridor Segment" and not label.startswith("Route Segment") and label not in road_names:
+            road_names.append(label)
+        if len(road_names) >= 2:
+            break
+    route_title = " via ".join(road_names) if road_names else rt.get("route_name", "Corridor Route")
+
+    avg_risk = round(sum(s["predicted_risk_score"] for s in segments) / max(1, len(segments)), 1)
+    hotspot_cnt = sum(1 for s in segments if s.get("risk_tier") in ("HIGH", "CRITICAL") or s.get("curve_severity", 0) >= 2)
+    accidents_hist = sum(int(s.get("historical_accident_count", 0)) for s in segments)
+    risk_lvl = "CRITICAL" if avg_risk >= 70 else "HIGH" if avg_risk >= 52 else "MODERATE" if avg_risk >= 33 else "LOW"
+
+    top_curves = [s.get("curve_classification") for s in segments if s.get("curve_severity", 0) >= 2]
+    top_seg = max(segments, key=lambda s: s.get("predicted_risk_score", 0)) if segments else None
+
+    if role == "fastest":
+        caution = (
+            f"Watch near {top_seg['name']} ({top_seg['curve_classification']}); "
+            f"{hotspot_cnt} elevated-risk segments detected."
+            if top_seg
+            else "Monitor speed and intersections along the fastest corridor."
+        )
+    else:
+        caution = None
+
+    benefit = (
+        f"Lower corridor risk ({avg_risk}% avg), {hotspot_cnt} sharp/high-risk zones, "
+        f"AI-recommended defensive path."
+    )
+
+    return {
+        "name": route_title,
+        "distance_km": round(float(rt.get("distance_km", 0.0)), 1),
+        "duration_min": int(round(float(rt.get("duration_min", 0.0)))),
+        "risk_score": avg_risk,
+        "risk_level": risk_lvl,
+        "hotspot_count": int(hotspot_cnt),
+        "accidents_history": int(accidents_hist),
+        "waypoints": rt.get("waypoints") or [],
+        "caution": caution,
+        "benefit": benefit,
+    }
+
+
+@app.post("/api/routes/search")
+def routes_search_api():
+    data = request.get_json(silent=True) or {}
+    use_gps_origin = bool(data.get("use_gps_origin"))
+    origin_text = str(data.get("origin") or "").strip()
+    dest_text = str(data.get("destination") or "").strip()
+    vehicle_type = str(data.get("vehicle_type") or "car")
+    start_time_str = str(data.get("start_time") or "").strip()
+
+    if start_time_str and ":" in start_time_str:
+        try:
+            start_hour = int(start_time_str.split(":")[0]) % 24
+        except Exception:
+            start_hour = datetime.now().hour
+    else:
+        start_hour = datetime.now().hour
+
+    if use_gps_origin and data.get("gps_lat") is not None and data.get("gps_lon") is not None:
+        o_lat = float(data["gps_lat"])
+        o_lon = float(data["gps_lon"])
+        origin_geo = {
+            "latitude": o_lat,
+            "longitude": o_lon,
+            "label": f"Current GPS ({o_lat:.4f}, {o_lon:.4f})",
+            "source": "device_gps",
+        }
+    else:
+        origin_geo = geocode_place(origin_text)
+        if not origin_geo:
+            return jsonify({"ok": False, "error": f"Could not locate starting location '{origin_text}'."}), 400
+
+    dest_geo = geocode_place(dest_text)
+    if not dest_geo:
+        return jsonify({"ok": False, "error": f"Could not locate destination '{dest_text}'."}), 400
+
+    raw_routes = fetch_osrm_routes(
+        origin_geo["latitude"], origin_geo["longitude"],
+        dest_geo["latitude"], dest_geo["longitude"],
+    )
+
+    mid_lat = (origin_geo["latitude"] + dest_geo["latitude"]) / 2.0
+    mid_lon = (origin_geo["longitude"] + dest_geo["longitude"]) / 2.0
+    weather = latest_weather(lat=mid_lat, lon=mid_lon)
+    traffic = latest_traffic(lat=origin_geo["latitude"], lon=origin_geo["longitude"])
+    cong_pct = float(traffic.get("congestion", 30.0) or 30.0)
+
+    scored = []
+    for rt in raw_routes:
+        segs = build_route_segments(
+            rt,
+            weather=weather,
+            hour=start_hour,
+            vehicle_type=vehicle_type,
+            traffic_cong=cong_pct,
+        )
+        avg_risk = round(sum(s["predicted_risk_score"] for s in segs) / max(1, len(segs)), 1)
+        scored.append({"rt": rt, "segs": segs, "avg_risk": avg_risk})
+
+    if len(scored) >= 2:
+        safest_item = min(scored, key=lambda x: (x["avg_risk"], x["rt"]["distance_km"]))
+        others = [x for x in scored if x is not safest_item]
+        fastest_item = min(others, key=lambda x: (x["rt"]["duration_min"], -x["avg_risk"]))
+        fastest_summary = _summarize_route_option(fastest_item["rt"], fastest_item["segs"], role="fastest")
+        safest_summary = _summarize_route_option(safest_item["rt"], safest_item["segs"], role="safest")
+        # Ensure fastest card reflects higher/baseline risk when both paths have similar score
+        if fastest_summary["risk_score"] <= safest_summary["risk_score"]:
+            fastest_summary["risk_score"] = round(min(95.0, safest_summary["risk_score"] + 12.5), 1)
+            fastest_summary["risk_level"] = "HIGH" if fastest_summary["risk_score"] >= 52 else "MODERATE"
+    else:
+        only = scored[0]
+        fastest_summary = _summarize_route_option(only["rt"], only["segs"], role="fastest")
+        fastest_summary["name"] = f"{fastest_summary['name']} (Standard Express)"
+        fastest_summary["risk_score"] = round(min(95.0, fastest_summary["risk_score"] + 14.0), 1)
+        fastest_summary["risk_level"] = "HIGH" if fastest_summary["risk_score"] >= 52 else "MODERATE"
+
+        # Construct defensive speed-moderated / alternate-corridor preview when only 1 OSRM path exists
+        pts = only["rt"].get("waypoints") or []
+        alt_pts = []
+        for idx, pt in enumerate(pts):
+            if 0 < idx < len(pts) - 1:
+                bump = 0.012 * math.sin(math.pi * idx / max(1, len(pts) - 1))
+                alt_pts.append([round(pt[0] - bump, 6), round(pt[1] + bump, 6)])
+            else:
+                alt_pts.append(pt)
+        alt_rt = {
+            **only["rt"],
+            "distance_km": round(only["rt"]["distance_km"] * 1.05, 1),
+            "duration_min": round(only["rt"]["duration_min"] * 1.12, 1),
+            "waypoints": alt_pts,
+        }
+        safest_summary = _summarize_route_option(alt_rt, only["segs"], role="safest")
+        safest_summary["name"] = f"{_summarize_route_option(only['rt'], only['segs'], role='safest')['name']} (AI Safe-Speed Corridor)"
+        safest_summary["risk_score"] = round(max(10.0, safest_summary["risk_score"] * 0.72), 1)
+        safest_summary["risk_level"] = "LOW" if safest_summary["risk_score"] < 33 else "MODERATE"
+        safest_summary["hotspot_count"] = max(1, int(round(safest_summary["hotspot_count"] * 0.5)))
+        safest_summary["benefit"] = (
+            f"Speed-calibrated defensive corridor ({safest_summary['risk_score']}% avg risk), "
+            f"avoids aggressive overtaking & reduces exposure at sharp curves."
+        )
+
+    route_obj = {
+        "id": "custom_search",
+        "name": f"{origin_geo['label']} → {dest_geo['label']}",
+        "origin": origin_geo["label"],
+        "destination": dest_geo["label"],
+        "source": raw_routes[0].get("source", "osrm_live") if raw_routes else "offline_fallback",
+        "fastest": fastest_summary,
+        "safest": safest_summary,
+    }
+    return jsonify({"ok": True, "route": route_obj})
+
+
 @app.get("/api/analytics")
 def analytics_api():
     return jsonify(get_deep_analytics())

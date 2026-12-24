@@ -925,18 +925,68 @@
     <div class="section-intro">
       <div class="intro-badge">INTELLIGENT NAVIGATION</div>
       <h2>🧭 SAFER ROUTE AI OPTIMIZER</h2>
-      <p>Compare transit corridors side-by-side: Fastest path vs AI-Optimized Lowest-Risk Route.</p>
+      <p>Search any starting location &amp; destination or pick a transit corridor to compare the Fastest Path vs AI-Recommended Lowest-Risk Route.</p>
     </div>
+
+    <!-- CUSTOM LOCATION-TO-DESTINATION SAFER ROUTE SEARCH -->
+    <article class="glass-panel journey-planner-card">
+      <div class="panel-header">
+        <div>
+          <h3>🔎 SEARCH SAFER ROUTE (ORIGIN → DESTINATION)</h3>
+          <p>Enter starting location &amp; destination manually or use your live device GPS</p>
+        </div>
+        <span class="telemetry-mode-badge" id="srRouteSourceBadge">PRESET CORRIDOR</span>
+      </div>
+
+      <form id="saferRouteForm" class="journey-form-grid">
+        <div class="j-field">
+          <label for="srOrigin">Starting Location</label>
+          <div class="j-origin-row">
+            <input type="text" id="srOrigin" placeholder="e.g., Bangalore or 12.9716, 77.5946" value="Bangalore" required>
+            <button type="button" class="btn-mini-gps" id="srUseGpsBtn" title="Use current device GPS">📍 My GPS</button>
+          </div>
+          <label class="j-check-inline">
+            <input type="checkbox" id="srUseGpsCheck">
+            <span>Use current device GPS as starting point</span>
+          </label>
+        </div>
+
+        <div class="j-field">
+          <label for="srDestination">Destination</label>
+          <input type="text" id="srDestination" placeholder="e.g., Mysore" value="Mysore" required>
+        </div>
+
+        <div class="j-field">
+          <label for="srVehicleType">Vehicle Type</label>
+          <select id="srVehicleType">
+            <option value="car">Car / SUV</option>
+            <option value="2wheeler">Two-Wheeler</option>
+            <option value="heavy">Heavy Truck</option>
+            <option value="bus">Bus / Commercial</option>
+          </select>
+        </div>
+
+        <div class="j-field">
+          <label for="srStartTime">Journey Start Time</label>
+          <input type="time" id="srStartTime" value="18:00">
+        </div>
+
+        <div class="j-field j-submit-wrap">
+          <button type="submit" id="srSearchBtn" class="btn-action-primary">🧭 Find Safer Route</button>
+        </div>
+      </form>
+    </article>
 
     <!-- CORRIDOR PICKER -->
     <div class="corridor-selector-wrap">
-      <span class="label">SELECT TRANSIT CORRIDOR:</span>
+      <span class="label">QUICK TRANSIT CORRIDORS:</span>
       <div class="corridor-pills" id="corridorPills">
-        <button class="corridor-pill active" data-id="blr_mys">Bangalore → Mysore</button>
-        <button class="corridor-pill" data-id="mum_pune">Mumbai → Pune</button>
-        <button class="corridor-pill" data-id="del_gur">Delhi → Gurgaon</button>
-        <button class="corridor-pill" data-id="che_maha">Chennai → Mahabalipuram</button>
+        <button class="corridor-pill active" data-id="blr_mys" data-origin="Bangalore" data-dest="Mysore">Bangalore → Mysore</button>
+        <button class="corridor-pill" data-id="mum_pune" data-origin="Mumbai" data-dest="Pune">Mumbai → Pune</button>
+        <button class="corridor-pill" data-id="del_gur" data-origin="Delhi" data-dest="Gurgaon">Delhi → Gurgaon</button>
+        <button class="corridor-pill" data-id="che_maha" data-origin="Chennai" data-dest="Mahabalipuram">Chennai → Mahabalipuram</button>
       </div>
+      <button type="button" class="mode-btn" id="srOpenJourneyBtn" style="margin-left:auto;">🛣️ Inspect Segments in Live Journey</button>
     </div>
 
     <!-- ROUTE COMPARISON CARDS -->
