@@ -26,10 +26,11 @@ let currentGPS = {
   city: "Vadlamudi (SH-261)"
 };
 let voiceAlertEnabled = true;
+let bilingualMode = true;
 let lastRiskAlertLevel = "LOW";
 let routesData = [];
 let allHotspots = [];
-let selectedCity = "Vadlamudi";
+let selectedCity = "Bangalore";
 let gpsWatchId = null;
 let gpsFixReceived = false;
 let gpsStatusLabel = "Manual Location";
@@ -379,17 +380,72 @@ function toggleSimulatedDrive() {
 }
 
 // ============================================================
-// AUDIO VOICE SYNTHESIS & SIREN
+// AUDIO VOICE SYNTHESIS, BILINGUAL (EN + TE) & SIREN
 // ============================================================
-function speakAlert(text) {
+const TE_RISK_MAP = {
+  "Low Risk": "తక్కువ ప్రమాదం",
+  "Moderate Risk": "మధ్యస్థ ప్రమాదం",
+  "High Risk": "అధిక ప్రమాదం",
+  "Critical Risk": "అత్యవసర ప్రమాదం",
+  "LOW": "తక్కువ ప్రమాదం",
+  "MODERATE": "మధ్యస్థ ప్రమాదం",
+  "HIGH": "అధిక ప్రమాదం",
+  "CRITICAL": "అత్యవసర ప్రమాదం",
+};
+
+const TE_UI_STRINGS = {
+  en: {
+    mapTitle: "Interactive Route Risk Map",
+    mapSub: "Click any segment marker to inspect SHAP/LIME reasons and precautions",
+    segTitle: "Route Segments",
+    segSub: "Sorted by distance from vehicle",
+  },
+  te: {
+    mapTitle: "Interactive Route Risk Map (రూట్ రిస్క్ మ్యాప్)",
+    mapSub: "Click any segment marker to inspect SHAP/LIME reasons and precautions • మార్కర్ పై క్లిక్ చేయండి",
+    segTitle: "Route Segments (మార్గ విభాగాలు)",
+    segSub: "Sorted by distance from vehicle • వాహనం నుండి దూరం క్రమంలో",
+  },
+};
+
+function applyLanguageMode() {
+  const btn = $("langToggleBtn");
+  if (btn) {
+    btn.classList.toggle("active", bilingualMode);
+    btn.innerHTML = bilingualMode
+      ? `<span class="lang-stack"><b>EN</b><small>+ TE</small></span>`
+      : `<span class="lang-stack"><b>EN</b><small>ONLY</small></span>`;
+  }
+  const dict = bilingualMode ? TE_UI_STRINGS.te : TE_UI_STRINGS.en;
+  if ($("jMapCardTitle")) $("jMapCardTitle").textContent = dict.mapTitle;
+  if ($("jMapCardSub")) $("jMapCardSub").textContent = dict.mapSub;
+  if ($("jSegCardTitle")) $("jSegCardTitle").textContent = dict.segTitle;
+  if ($("jSegCardSub")) $("jSegCardSub").textContent = dict.segSub;
+
+  if (journeyState.selectedSegmentId && journeyState.segments.length) {
+    const activeSeg = journeyState.segments.find(s => s.segment_id === journeyState.selectedSegmentId);
+    if (activeSeg) renderSegmentPrecautions(activeSeg);
+  }
+}
+
+function speakAlert(text, teText = "") {
   if (!voiceAlertEnabled || !('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.cancel();
     const utterance = new SpeechSynthesisUtterance(text);
+    utterance.lang = "en-IN";
     utterance.rate = 1.05;
     utterance.pitch = 1.0;
     utterance.volume = 0.9;
     window.speechSynthesis.speak(utterance);
+
+    if (bilingualMode && teText) {
+      const teUtt = new SpeechSynthesisUtterance(teText);
+      teUtt.lang = "te-IN";
+      teUtt.rate = 1.0;
+      teUtt.volume = 0.9;
+      window.speechSynthesis.speak(teUtt);
+    }
   } catch (e) {
     console.warn("Speech synthesis error:", e);
   }
@@ -398,11 +454,11 @@ function speakAlert(text) {
 function toggleAudio() {
   voiceAlertEnabled = !voiceAlertEnabled;
   $("audioIcon").textContent = voiceAlertEnabled ? "🔊" : "🔇";
-  $("audioLabel").textContent = voiceAlertEnabled ? "Voice Alert: ON" : "Voice Alert: MUTED";
+  $("audioLabel").textContent = voiceAlertEnabled ? "Voice: ON" : "Voice: OFF";
   $("audioToggleBtn").classList.toggle("active", voiceAlertEnabled);
   $("hudAudioState").textContent = voiceAlertEnabled ? "ACTIVE" : "MUTED";
   if (voiceAlertEnabled) {
-    speakAlert("Voice road safety notifications activated.");
+    speakAlert("Voice road safety notifications activated.", "వాయిస్ రోడ్ సేఫ్టీ హెచ్చరికలు ప్రారంభించబడ్డాయి.");
   }
 }
 
@@ -1628,10 +1684,12 @@ async function refreshDashboard() {
 
     $("status").textContent = "LIVE";
     $("topDot").style.background = "#10b981";
+    $("livePill")?.classList.remove("is-error");
   } catch (e) {
     console.error("Dashboard refresh error:", e);
-    $("status").textContent = "RECONNECTING";
+    $("status").textContent = "ERROR";
     $("topDot").style.background = "#ef4444";
+    $("livePill")?.classList.add("is-error");
   }
 }
 
@@ -1703,8 +1761,31 @@ document.addEventListener("DOMContentLoaded", () => {
         if (hotspotMap) hotspotMap.invalidateSize();
         if (window.journeyMap) window.journeyMap.invalidateSize();
       }, 100);
+
+      // Auto-analyze default route on first visit to Live Journey Risk
+      if (targetTab === "journey" && !journeyState.routes.length && !journeyState.isPlanning) {
+        planJourneyRoute();
+      }
     });
   });
+
+  // Bilingual EN + TE Toggle
+  if ($("langToggleBtn")) {
+    $("langToggleBtn").addEventListener("click", () => {
+      bilingualMode = !bilingualMode;
+      applyLanguageMode();
+      showToast(
+        bilingualMode ? "EN + TE Bilingual mode enabled (English + తెలుగు)." : "Switched to English (EN) only.",
+        "info",
+        2600
+      );
+    });
+  }
+
+  // Demo Tour Launcher
+  if ($("demoTourBtn")) {
+    $("demoTourBtn").addEventListener("click", runDemoTour);
+  }
 
   // Cockpit HUD Launcher
   $("hudLaunchBtn").addEventListener("click", () => {
@@ -1951,15 +2032,18 @@ document.addEventListener("DOMContentLoaded", () => {
     });
   }
 
-  // Clocks
-  setInterval(() => {
-    const timeStr = new Date().toLocaleTimeString();
+  // Clocks (12-hour format matching topbar)
+  const updateClockText = () => {
+    const timeStr = new Date().toLocaleTimeString("en-US");
     $("clock").textContent = timeStr;
     $("hudClock").textContent = timeStr;
-  }, 1000);
+  };
+  updateClockText();
+  setInterval(updateClockText, 1000);
 
-  // Initial load and periodic polling starting at Vadlamudi / SH-261
-  focusOnCity("Vadlamudi");
+  // Initial load and periodic polling starting at Bangalore
+  applyLanguageMode();
+  focusOnCity("Bangalore");
   setInterval(refreshDashboard, 3000);
 
   // Initial simulation run
@@ -1980,6 +2064,8 @@ const journeyState = {
   segments: [],
   upcomingSegments: [],
   selectedSegmentId: null,
+  markerBySegId: {},
+  isPlanning: false,
   watchId: null,
   simTimer: null,
   simIdx: 0,
@@ -2143,7 +2229,35 @@ async function initJourneyModule() {
   }
 }
 
+async function runDemoTour() {
+  const journeyNav = document.querySelector('.nav[data-tab="journey"]');
+  if (journeyNav) journeyNav.click();
+
+  if ($("jUseGpsCheck")) $("jUseGpsCheck").checked = false;
+  if ($("jOrigin")) $("jOrigin").value = "Bangalore";
+  if ($("jDestination")) $("jDestination").value = "Mysore";
+  if ($("jVehicleType")) $("jVehicleType").value = "car";
+  if ($("jStartTime")) $("jStartTime").value = "18:00";
+
+  showToast("Demo Tour: Analyzing Bangalore → Mysore corridor with Hybrid GNN–Transformer...", "info", 4000);
+  await planJourneyRoute();
+
+  const mapPanel = document.querySelector(".j-map-panel");
+  if (mapPanel) mapPanel.scrollIntoView({ behavior: "smooth", block: "center" });
+
+  if (journeyState.segments.length) {
+    const firstCurve = journeyState.segments.find(s => s.curve_severity >= 2) || journeyState.segments[0];
+    explainJourneySegment(firstCurve);
+    speakAlert(
+      `Demo tour ready. ${journeyState.segments.length} route segments analyzed from Bangalore to Mysore.`,
+      `డెమో టూర్ సిద్ధంగా ఉంది. బెంగళూరు నుండి మైసూరు వరకు ${journeyState.segments.length} రహదారి విభాగాలు విశ్లేషించబడ్డాయి.`
+    );
+  }
+}
+
 async function planJourneyRoute() {
+  if (journeyState.isPlanning) return;
+  journeyState.isPlanning = true;
   stopJourneyMonitoring();
   const btn = $("jPlanBtn");
   btn.disabled = true;
@@ -2195,6 +2309,7 @@ async function planJourneyRoute() {
   } catch (err) {
     showToast("Error communicating with Hybrid GNN–Transformer routing service.", "error");
   } finally {
+    journeyState.isPlanning = false;
     btn.disabled = false;
     btn.textContent = "🧭 Analyze Journey Route";
   }
@@ -2236,15 +2351,20 @@ function selectJourneyRoute(idx) {
   if ($("jRemainingKm")) $("jRemainingKm").textContent = `${route.distance_km} km`;
   if ($("jEtaMin")) $("jEtaMin").textContent = `${Math.round(route.duration_min)} min`;
   if ($("jMapSummaryChip")) $("jMapSummaryChip").textContent = `${journeyState.segments.length} Segments • Avg ${route.avg_risk_score}%`;
+  const srcBadge = $("jMapSourceBadge");
+  if (srcBadge) {
+    const isOsrm = route.source === "osrm_live";
+    srcBadge.textContent = isOsrm ? "OSRM" : "FALLBACK";
+    srcBadge.classList.toggle("fallback", !isOsrm);
+  }
 
   renderJourneyMap(route);
   renderUpcomingHazardsList();
   renderJourneyLiveCharts(journeyState.segments);
 
-  // Explain the highest-risk upcoming segment immediately
+  // Select the first/closest segment by default so the top card & map are synced
   if (journeyState.segments.length) {
-    const highest = [...journeyState.segments].sort((a, b) => b.predicted_risk_score - a.predicted_risk_score)[0];
-    explainJourneySegment(highest);
+    explainJourneySegment(journeyState.segments[0]);
   }
 }
 
@@ -2252,10 +2372,11 @@ function renderJourneyMap(route) {
   if (!window.journeyMap || !window.journeyLayerGroup) return;
   window.journeyLayerGroup.clearLayers();
   journeyState.vehMarker = null;
+  journeyState.markerBySegId = {};
 
   const pts = route.waypoints || [];
   if (pts.length >= 2) {
-    L.polyline(pts, { color: "#00f2fe", weight: 5, opacity: 0.8 }).addTo(window.journeyLayerGroup);
+    L.polyline(pts, { color: "#00f2fe", weight: 5, opacity: 0.85 }).addTo(window.journeyLayerGroup);
     window.journeyMap.fitBounds(pts, { padding: [35, 35] });
   }
 
@@ -2277,12 +2398,12 @@ function renderJourneyMap(route) {
       fillColor: color,
       color: "#ffffff",
       weight: 2,
-      fillOpacity: 0.9,
+      fillOpacity: 0.92,
     }).addTo(window.journeyLayerGroup);
 
     marker.bindPopup(`
       <div style="font-family:'Plus Jakarta Sans',sans-serif; min-width:210px;">
-        <b style="color:${color};">${esc(seg.risk_classification)} (${seg.predicted_risk_score}%)</b><br>
+        <b style="color:${color};">${esc(seg.risk_classification)} (${Math.round(Number(seg.predicted_risk_score))}%)</b><br>
         <strong>${esc(seg.name)}</strong><br>
         <small>Geometry: ${esc(seg.curve_classification)} (${seg.turning_angle_deg}°)</small><br>
         <small>Width: ${esc(seg.road_width_label)}</small><br>
@@ -2290,8 +2411,19 @@ function renderJourneyMap(route) {
         <small>History: ${seg.historical_accident_count} crashes in 12km</small>
       </div>
     `);
-    marker.on("click", () => explainJourneySegment(seg));
+    marker.on("click", () => {
+      explainJourneySegment(seg);
+      const cardEl = document.querySelector(`.j-hazard-card[data-segid="${CSS.escape(seg.segment_id)}"]`);
+      if (cardEl) cardEl.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    });
+    journeyState.markerBySegId[seg.segment_id] = marker;
   });
+}
+
+function formatSegmentDistKm(val) {
+  const n = Number(val || 0);
+  if (n === 0) return "0 km";
+  return `${Number(n.toFixed(2))} km`;
 }
 
 function renderUpcomingHazardsList() {
@@ -2307,7 +2439,7 @@ function renderUpcomingHazardsList() {
   list.sort((a, b) => (a.distance_from_vehicle_km ?? 999) - (b.distance_from_vehicle_km ?? 999));
 
   list = list.filter(seg => {
-    if (q && !`${seg.name} ${seg.curve_classification} ${seg.road_surface}`.toLowerCase().includes(q)) return false;
+    if (q && !`${seg.name} ${seg.curve_classification} ${seg.road_surface} ${seg.road_type}`.toLowerCase().includes(q)) return false;
     if (rType && String(seg.road_type || "").toLowerCase() !== rType) return false;
     if (wType && !String(seg.weather_condition || "").toLowerCase().includes(wType)) return false;
     if (riskF && String(seg.risk_tier || "").toUpperCase() !== riskF) return false;
@@ -2322,23 +2454,18 @@ function renderUpcomingHazardsList() {
   container.innerHTML = list.map(seg => {
     const col = tierColor(seg.risk_tier);
     const selCls = seg.segment_id === journeyState.selectedSegmentId ? "selected" : "";
+    const riskPct = Math.round(Number(seg.predicted_risk_score || 0));
+    const lanes = Number(seg.lanes || 2);
     return `
       <div class="j-hazard-card tier-${esc(seg.risk_tier)} ${selCls}" data-segid="${esc(seg.segment_id)}">
         <div class="j-hazard-top">
           <strong>${esc(seg.name)}</strong>
-          <span class="j-risk-tag" style="background:${col};">${esc(seg.risk_classification)} (${seg.predicted_risk_score}%)</span>
+          <span class="j-risk-tag" style="background:${col};">${esc(seg.risk_classification)} (${riskPct}%)</span>
         </div>
         <div class="j-hazard-specs">
-          <span class="j-spec-chip">📏 ${seg.distance_from_vehicle_km} km away</span>
-          <span class="j-spec-chip">🛣️ ${esc(seg.road_type)} • ${esc(seg.road_width_label)}</span>
-          <span class="j-spec-chip">↪️ ${esc(seg.curve_classification)} (${seg.turning_angle_deg}° / R ${seg.curve_radius_m}m)</span>
-          <span class="j-spec-chip">🌦️ ${esc(seg.weather_condition)} (${seg.weather_visibility_km} km)</span>
-          <span class="j-spec-chip">🧱 ${esc(seg.road_surface)}</span>
-          <span class="j-spec-chip">📊 ${seg.historical_accident_count} local crashes • ${esc(seg.time_pattern_summary)}</span>
-        </div>
-        <div class="j-hazard-meta-row">
-          <span>Safe Speed: ≤ ${seg.safe_speed_limit_kmh} km/h</span>
-          <button type="button" class="j-explain-btn" data-segid="${esc(seg.segment_id)}">🧠 SHAP &amp; LIME</button>
+          <span class="j-spec-chip">🏷️ ${formatSegmentDistKm(seg.distance_from_vehicle_km)}</span>
+          <span class="j-spec-chip">🛣️ ${esc(seg.road_type)} (${lanes}L)</span>
+          <span class="j-spec-chip">🌤️ ${esc(seg.weather_condition || "Clear")}</span>
         </div>
       </div>
     `;
@@ -2350,19 +2477,34 @@ function renderUpcomingHazardsList() {
         || journeyState.segments.find(s => s.segment_id === card.dataset.segid);
       if (seg) {
         if (window.journeyMap) window.journeyMap.setView([seg.latitude, seg.longitude], 13);
+        const mk = journeyState.markerBySegId[seg.segment_id];
+        if (mk) mk.openPopup();
         explainJourneySegment(seg);
       }
     });
   });
 }
 
+function renderSegmentPrecautions(seg) {
+  const listEl = $("jSegmentPrecautions");
+  if (!listEl) return;
+  const items = seg.precautions || [];
+  const teRisk = TE_RISK_MAP[seg.risk_classification] || "";
+  const teLine = (bilingualMode && teRisk)
+    ? `<li class="j-seg-te">🌐 తెలుగు సూచన (${esc(teRisk)}): మలుపులు మరియు జంక్షన్ల వద్ద వేగాన్ని తగ్గించి జాగ్రత్తగా ప్రయాణించండి.</li>`
+    : "";
+  listEl.innerHTML = items.map(p => `<li>${esc(p)}</li>`).join("") + teLine;
+}
+
 async function explainJourneySegment(seg) {
   if (!seg) return;
   journeyState.selectedSegmentId = seg.segment_id;
-  renderUpcomingHazardsList();
+  document.querySelectorAll("#jUpcomingList .j-hazard-card").forEach(card => {
+    card.classList.toggle("selected", card.dataset.segid === seg.segment_id);
+  });
 
-  $("jExplainTargetSub").textContent = `${seg.name} • ${seg.curve_classification} • Distance ${seg.distance_from_vehicle_km} km`;
-  $("jExplainRiskBadge").textContent = `${seg.risk_classification} (${seg.predicted_risk_score}%)`;
+  $("jExplainTargetSub").textContent = `${seg.name} • ${seg.curve_classification} • Distance ${formatSegmentDistKm(seg.distance_from_vehicle_km)}`;
+  $("jExplainRiskBadge").textContent = `${seg.risk_classification} (${Math.round(Number(seg.predicted_risk_score))}%)`;
   $("jExplainRiskBadge").style.background = tierColor(seg.risk_tier);
   $("jExplainRiskBadge").style.color = "#031122";
 
@@ -2374,7 +2516,7 @@ async function explainJourneySegment(seg) {
     <span class="j-spec-chip">⏰ ${esc(seg.time_pattern_summary)}</span>
   `;
 
-  $("jSegmentPrecautions").innerHTML = (seg.precautions || []).map(p => `<li>${esc(p)}</li>`).join("");
+  renderSegmentPrecautions(seg);
 
   try {
     const res = await fetch("/api/journey/explain", {

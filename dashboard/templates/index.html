@@ -53,14 +53,23 @@
       <span id="status">CONNECTING</span>
     </div>
 
-    <button class="top-action-btn" id="audioToggleBtn" title="Toggle Voice &amp; Siren Audio Alerts">
+    <button class="top-action-btn active" id="audioToggleBtn" title="Toggle Voice &amp; Siren Audio Alerts">
       <span id="audioIcon">🔊</span>
-      <span id="audioLabel">Voice Alert: ON</span>
+      <span id="audioLabel">Voice: ON</span>
     </button>
 
-    <button class="top-action-btn hud-btn" id="hudLaunchBtn" title="Toggle Cockpit Driver HUD Mode">
+    <button class="top-action-btn lang-btn active" id="langToggleBtn" title="Toggle Bilingual English + Telugu (EN + TE)">
+      <span class="lang-stack"><b>EN</b><small>+ TE</small></span>
+    </button>
+
+    <button class="top-action-btn demo-tour-btn" id="demoTourBtn" title="Run Interactive Route &amp; AI Demo Tour">
+      <span>🎯</span>
+      <span>Demo Tour</span>
+    </button>
+
+    <button class="top-action-btn hud-btn" id="hudLaunchBtn" title="Toggle Cockpit Driver Mode">
       <span>🏎️</span>
-      <span>DRIVER HUD</span>
+      <span>Driver Mode</span>
     </button>
 
     <button class="top-action-btn sos-btn" id="sosHeaderBtn" title="Emergency Roadside SOS">
@@ -584,34 +593,38 @@
 
     <!-- MODULE 12 & 3: INTERACTIVE JOURNEY MAP + UPCOMING HAZARDS SORTED BY DISTANCE -->
     <div class="journey-main-split">
-      <article class="glass-panel">
-        <div class="panel-header">
+      <article class="glass-panel j-map-panel">
+        <div class="panel-header j-panel-head">
           <div>
-            <h3>🗺️ INTERACTIVE JOURNEY RISK MAP</h3>
-            <p>Green: Low • Yellow: Moderate • Orange: High • Red: Critical (Click any segment)</p>
+            <h3>🗺️ <span id="jMapCardTitle">Interactive Route Risk Map</span></h3>
+            <p id="jMapCardSub">Click any segment marker to inspect SHAP/LIME reasons and precautions</p>
           </div>
-          <span class="chip-live" id="jMapSummaryChip">0 Segments</span>
+          <div class="j-header-badges">
+            <span class="osrm-badge" id="jMapSourceBadge">OSRM</span>
+            <span class="chip-live" id="jMapSummaryChip">0 Segments</span>
+          </div>
         </div>
-        <div id="journeyMap" style="height: 460px; border-radius: 12px;"></div>
+        <div id="journeyMap" style="height: 480px; border-radius: 12px;"></div>
         <div class="journey-alert-history">
           <h4>🔔 ALERT HISTORY LOG</h4>
           <ul id="jAlertHistoryList"><li>No distance alerts triggered yet.</li></ul>
         </div>
       </article>
 
-      <article class="glass-panel">
-        <div class="panel-header">
+      <article class="glass-panel j-segments-panel">
+        <div class="panel-header j-panel-head">
           <div>
-            <h3>⚠️ UPCOMING ACCIDENT-PRONE SEGMENTS</h3>
-            <p>Sorted by live distance from vehicle (Hybrid GNN–Transformer predictions)</p>
+            <h3>⚠️ <span id="jSegCardTitle">Route Segments</span></h3>
+            <p id="jSegCardSub">Sorted by distance from vehicle</p>
           </div>
+          <span class="model-tag-badge" id="jSegModelBadge">MODEL</span>
         </div>
 
         <!-- MODULE 13 FILTERS -->
         <div class="journey-filters">
-          <input type="text" id="jFilterSearch" placeholder="Filter location / curve...">
+          <input type="text" id="jFilterSearch" placeholder="Filter segments...">
           <select id="jFilterRoad">
-            <option value="">All Road Types</option>
+            <option value="">All Roads</option>
             <option value="highway">Highway</option>
             <option value="urban">Urban</option>
             <option value="rural">Rural</option>
@@ -623,7 +636,7 @@
             <option value="fog">Fog</option>
           </select>
           <select id="jFilterRisk">
-            <option value="">All Risk Levels</option>
+            <option value="">All Risks</option>
             <option value="CRITICAL">Critical Risk</option>
             <option value="HIGH">High Risk</option>
             <option value="MODERATE">Moderate Risk</option>

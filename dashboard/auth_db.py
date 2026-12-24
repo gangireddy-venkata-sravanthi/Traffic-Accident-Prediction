@@ -225,6 +225,31 @@ def authenticate_user(identifier, password, ip_address="127.0.0.1", db_path=None
     return _public_user(row), None, 200
 
 
+def get_or_create_guest_user(db_path=None):
+    """Ensure a Guest Driver demo account exists and return its public profile."""
+    now_s = _iso(_now_utc())
+    with get_connection(db_path) as conn:
+        row = conn.execute(
+            "SELECT * FROM users WHERE username = 'guest_driver'"
+        ).fetchone()
+        if row:
+            return _public_user(row)
+        pw_hash = hash_password(secrets.token_urlsafe(24))
+        cur = conn.execute(
+            """
+            INSERT INTO users (
+                full_name, email, mobile_number, username, password_hash,
+                account_status, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)
+            """,
+            ("Guest Driver", "guest@roadsafe.local", "0000000000", "guest_driver", pw_hash, now_s, now_s),
+        )
+        row = conn.execute(
+            "SELECT * FROM users WHERE user_id = ?", (cur.lastrowid,)
+        ).fetchone()
+        return _public_user(row)
+
+
 def create_session(user_id, remember_me=False, db_path=None):
     """Create a new server-side session and return (raw_token, csrf_token, max_age_seconds)."""
     raw_token = secrets.token_urlsafe(32)

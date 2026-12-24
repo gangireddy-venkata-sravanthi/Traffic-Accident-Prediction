@@ -1295,7 +1295,7 @@ def index():
     user, csrf_tok = get_current_user(request)
     if not user:
         return redirect("/login?next=/dashboard")
-    initial = (user.get("full_name") or user.get("username") or "U")[:1].upper()
+    initial = "R" if user.get("username") == "guest_driver" else (user.get("full_name") or user.get("username") or "U")[:1].upper()
     return render_template(
         "index.html",
         csrf_token=csrf_tok or "",

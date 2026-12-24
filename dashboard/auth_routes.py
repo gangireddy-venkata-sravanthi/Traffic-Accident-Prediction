@@ -14,6 +14,7 @@ try:
         create_password_reset_token,
         create_session,
         create_user,
+        get_or_create_guest_user,
         get_session_user,
         init_auth_db,
         reset_password_with_token,
@@ -38,6 +39,7 @@ except ImportError:
         create_password_reset_token,
         create_session,
         create_user,
+        get_or_create_guest_user,
         get_session_user,
         init_auth_db,
         reset_password_with_token,
@@ -63,12 +65,14 @@ CSRF_COOKIE = "roadsafe_csrf"
 PUBLIC_PATHS = {
     "/",
     "/login",
+    "/guest",
     "/register",
     "/forgot-password",
     "/reset-password",
     "/logout",
     "/api/health",
     "/api/auth/login",
+    "/api/auth/guest",
     "/api/auth/register",
     "/api/auth/forgot-password",
     "/api/auth/reset-password",
@@ -293,6 +297,37 @@ def register_auth(app, jsonify_fn, render_fn, redirect_fn, make_response_fn, req
 
     app.post("/login")(_handle_login)
     app.post("/api/auth/login")(_handle_login)
+
+    @app.get("/guest")
+    @app.post("/api/auth/guest")
+    def guest_login():
+        guest = get_or_create_guest_user()
+        raw_session, session_csrf, _ = create_session(guest["user_id"], remember_me=False)
+        secure_flag = _is_secure_request(request_obj)
+        next_url = _safe_next_url(request_obj.args.get("next"))
+        if request_obj.method == "POST":
+            resp = make_response_fn(
+                jsonify_fn({"ok": True, "redirect": next_url, "user": guest, "csrf_token": session_csrf})
+            )
+        else:
+            resp = redirect_fn(next_url)
+        resp.set_cookie(
+            SESSION_COOKIE,
+            raw_session,
+            httponly=True,
+            samesite="Lax",
+            secure=secure_flag,
+            path="/",
+        )
+        resp.set_cookie(
+            CSRF_COOKIE,
+            session_csrf,
+            httponly=False,
+            samesite="Lax",
+            secure=secure_flag,
+            path="/",
+        )
+        return resp
 
     def _handle_register():
         data, _ = _payload(request_obj)
