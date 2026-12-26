@@ -559,6 +559,7 @@
         <button type="button" class="mode-btn" id="jStopMonitorBtn">⏹️ Stop Monitoring</button>
         <button type="button" class="mode-btn" id="jRecalcBtn">🔄 Recalculate Route</button>
         <button type="button" class="mode-btn active" id="jVoiceMuteBtn">🔊 Voice Alerts: ON</button>
+        <button type="button" class="mode-btn crash-trigger-btn" id="jSimulateCrashBtn" title="Trigger Automatic Police / 108 Accident Call">🚨 Accident Auto-Call (108/112)</button>
         <button type="button" class="btn-action-primary" id="jCompleteSummaryBtn">🏁 Complete Journey &amp; Report</button>
       </div>
 
@@ -1411,6 +1412,87 @@
     <div class="modal-gps-location">
       <span>YOUR REPORTED COORDINATES:</span>
       <b id="sosCoords">12.971600° N, 77.594600° E</b>
+    </div>
+
+    <div class="auto-sos-panel">
+      <div class="auto-sos-head">
+        <div>
+          <strong>🚨 AUTOMATIC ACCIDENT CALL (POLICE &amp; 108)</strong>
+          <small>Auto-dials emergency services with your live GPS after a 10s safety countdown if an impact or sudden crash stop is detected</small>
+        </div>
+        <label class="auto-sos-switch">
+          <input type="checkbox" id="autoCrashSosToggle" checked>
+          <span id="autoCrashSosState">ENABLED</span>
+        </label>
+      </div>
+
+      <div class="auto-sos-controls">
+        <label class="auto-sos-select-wrap">
+          <span>Emergency Target:</span>
+          <select id="autoCrashTargetSelect">
+            <option value="both" selected>Both: 108 Ambulance &amp; 112 Police</option>
+            <option value="ambulance">108 Ambulance Only</option>
+            <option value="police">112 / 100 Police Only</option>
+          </select>
+        </label>
+        <button type="button" class="btn-crash-test" id="sosSimulateCrashBtn">💥 Report / Test Accident Auto-Call</button>
+      </div>
+
+      <div class="auto-sos-history">
+        <span class="hist-title">RECENT EMERGENCY DISPATCHES</span>
+        <ul id="sosDispatchHistoryList">
+          <li>No automatic emergency dispatches recorded yet.</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</div>
+
+<!-- AUTOMATIC ACCIDENT DETECTION & EMERGENCY CALL COUNTDOWN MODAL -->
+<div class="modal-overlay" id="autoAccidentModal" role="alertdialog" aria-modal="true" aria-labelledby="crashModalTitle">
+  <div class="modal-card crash-modal-card">
+    <div class="crash-modal-head">
+      <div class="crash-siren-badge">🚨</div>
+      <div>
+        <span class="crash-tag" id="crashTriggerBadge">ACCIDENT / IMPACT DETECTED</span>
+        <h3 id="crashModalTitle">AUTOMATIC EMERGENCY CALL INITIATED</h3>
+        <p id="crashModalDesc">Sudden collision or severe deceleration detected. Dispatching Police (112) &amp; Ambulance (108) with live GPS.</p>
+      </div>
+    </div>
+
+    <div id="crashCountdownBox" class="crash-countdown-box">
+      <div class="crash-countdown-circle">
+        <strong id="crashCountdownNum">10</strong>
+        <small>SECONDS</small>
+      </div>
+      <div class="crash-countdown-info">
+        <div class="crash-info-line"><span>CALLING:</span> <b id="crashTargetLabel">108 (Ambulance) &amp; 112 (Police)</b></div>
+        <div class="crash-info-line"><span>LOCATION:</span> <b id="crashCoordsLabel">—</b></div>
+        <div class="crash-info-line"><span>TRIGGER:</span> <b id="crashTriggerLabel">Impact Sensor</b></div>
+      </div>
+    </div>
+
+    <div id="crashCountdownActions" class="crash-actions-row">
+      <button type="button" class="btn-safe-cancel" id="cancelAutoCallBtn">✕ I'M SAFE — CANCEL CALL</button>
+      <button type="button" class="btn-dispatch-now" id="dispatchNowBtn">📞 CALL POLICE / 108 NOW</button>
+    </div>
+
+    <div id="crashDispatchReceipt" class="crash-dispatch-receipt" style="display:none;">
+      <div class="live-call-bar">
+        <div class="live-call-left">
+          <span class="call-pulse-dot"></span>
+          <div>
+            <strong id="crashLiveCallTitle">📞 EMERGENCY CALL CONNECTED — 108 &amp; 112</strong>
+            <small id="crashLiveCallSub">Transmitting live GPS &amp; accident telemetry...</small>
+          </div>
+        </div>
+        <span class="call-timer-chip" id="crashCallTimer">00:00</span>
+      </div>
+      <p id="crashReceiptDetails"></p>
+      <div class="receipt-tel-row">
+        <button type="button" class="btn-end-call" id="endEmergencyCallBtn">📵 End Emergency Call</button>
+        <button type="button" class="mode-btn" id="closeAutoAccidentBtn" style="margin-left:auto;">Close</button>
+      </div>
     </div>
   </div>
 </div>

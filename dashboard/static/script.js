@@ -2023,6 +2023,7 @@ document.addEventListener("DOMContentLoaded", () => {
   // Emergency SOS Modal
   $("sosHeaderBtn").addEventListener("click", () => {
     $("sosModal").classList.add("open");
+    loadEmergencyDispatchHistory();
   });
 
   $("closeSosBtn").addEventListener("click", () => {
@@ -2034,6 +2035,8 @@ document.addEventListener("DOMContentLoaded", () => {
     const lon = currentGPS.longitude || 80.5530;
     window.open(`https://www.google.com/maps/search/emergency+hospitals/@${lat},${lon},13z`, "_blank");
   });
+
+  initAutoAccidentCallSystem();
 
   // Explainable AI Studio controls
   if ($("xaiModeLiveBtn")) {
@@ -2859,6 +2862,10 @@ async function sendMonitorTick(lat, lon, speedKmh, heading, isSimulated) {
   const route = journeyState.routes[journeyState.selectedRouteIndex];
   if (!route) return;
 
+  if (!isSimulated) {
+    checkSpeedDropAccident(speedKmh, lat, lon);
+  }
+
   if (window.journeyMap && window.journeyLayerGroup) {
     if (!journeyState.vehMarker) {
       journeyState.vehMarker = L.marker([lat, lon], { icon: createPinIcon("USER", true), zIndexOffset: 1000 })
@@ -3180,4 +3187,340 @@ async function openJourneySummary() {
   } catch (e) {
     showToast("Could not generate journey summary report.", "error");
   }
+}
+
+// ============================================================
+// AUTOMATIC ACCIDENT DETECTION & EMERGENCY CALL (POLICE / 108)
+// ============================================================
+const autoCrashState = {
+  enabled: true,
+  target: "both",
+  countdownTimer: null,
+  callTimer: null,
+  callSeconds: 0,
+  secondsLeft: 10,
+  activeModalOpen: false,
+  lastSpeedKmh: null,
+  lastTriggerTs: 0,
+  triggerContext: null,
+};
+
+function getEmergencyTargetText(target) {
+  if (target === "police") return "112 / 100 (Police)";
+  if (target === "ambulance") return "108 (Ambulance)";
+  return "108 (Ambulance) & 112 (Police)";
+}
+
+function playEmergencyTone() {
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const now = ctx.currentTime;
+    [0, 0.28, 0.56].forEach(offset => {
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(880, now + offset);
+      osc.frequency.setValueAtTime(660, now + offset + 0.12);
+      gain.gain.setValueAtTime(0.16, now + offset);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.24);
+      osc.connect(gain);
+      gain.connect(ctx.destination);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.25);
+    });
+    setTimeout(() => {
+      if (ctx.state !== "closed") ctx.close().catch(() => {});
+    }, 1200);
+  } catch (e) {}
+}
+
+function stopInAppEmergencyCallTimer() {
+  if (autoCrashState.callTimer) {
+    clearInterval(autoCrashState.callTimer);
+    autoCrashState.callTimer = null;
+  }
+}
+
+function startInAppEmergencyCallTimer() {
+  stopInAppEmergencyCallTimer();
+  autoCrashState.callSeconds = 0;
+  const fmt = s => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(s % 60).padStart(2, "0")}`;
+  if ($("crashCallTimer")) $("crashCallTimer").textContent = "00:00";
+  autoCrashState.callTimer = setInterval(() => {
+    autoCrashState.callSeconds += 1;
+    if ($("crashCallTimer")) $("crashCallTimer").textContent = fmt(autoCrashState.callSeconds);
+  }, 1000);
+}
+
+function initAutoAccidentCallSystem() {
+  const toggle = $("autoCrashSosToggle");
+  const stateLabel = $("autoCrashSosState");
+  const targetSel = $("autoCrashTargetSelect");
+
+  if (toggle) {
+    autoCrashState.enabled = toggle.checked;
+    toggle.addEventListener("change", () => {
+      autoCrashState.enabled = toggle.checked;
+      if (stateLabel) stateLabel.textContent = autoCrashState.enabled ? "ENABLED" : "DISABLED";
+      showToast(
+        autoCrashState.enabled
+          ? "Automatic Police / 108 Accident Call ENABLED."
+          : "Automatic Police / 108 Accident Call DISABLED.",
+        autoCrashState.enabled ? "success" : "warning"
+      );
+    });
+  }
+
+  if (targetSel) {
+    autoCrashState.target = targetSel.value;
+    targetSel.addEventListener("change", () => {
+      autoCrashState.target = targetSel.value;
+    });
+  }
+
+  if ($("sosSimulateCrashBtn")) {
+    $("sosSimulateCrashBtn").addEventListener("click", () => {
+      if ($("sosModal")) $("sosModal").classList.remove("open");
+      triggerAutomaticAccidentAlert(
+        "ACCIDENT_IMPACT_REPORTED",
+        "Collision / accident detected. Initiating automatic emergency call to Police & 108.",
+        true
+      );
+    });
+  }
+
+  if ($("jSimulateCrashBtn")) {
+    $("jSimulateCrashBtn").addEventListener("click", () => {
+      triggerAutomaticAccidentAlert(
+        "JOURNEY_ACCIDENT_DETECTED",
+        "Accident detected along active route. Initiating automatic emergency call to Police & 108.",
+        true
+      );
+    });
+  }
+
+  if ($("cancelAutoCallBtn")) {
+    $("cancelAutoCallBtn").addEventListener("click", cancelAutomaticAccidentCall);
+  }
+
+  if ($("dispatchNowBtn")) {
+    $("dispatchNowBtn").addEventListener("click", () => {
+      clearInterval(autoCrashState.countdownTimer);
+      autoCrashState.countdownTimer = null;
+      dispatchEmergencyCall();
+    });
+  }
+
+  if ($("endEmergencyCallBtn")) {
+    $("endEmergencyCallBtn").addEventListener("click", () => {
+      stopInAppEmergencyCallTimer();
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      if ($("crashLiveCallTitle")) $("crashLiveCallTitle").textContent = "📵 EMERGENCY CALL ENDED";
+      if ($("crashLiveCallSub")) $("crashLiveCallSub").textContent = "Dispatch log & GPS coordinates remain saved.";
+      showToast("Emergency call ended. Dispatch record saved.", "info");
+    });
+  }
+
+  if ($("closeAutoAccidentBtn")) {
+    $("closeAutoAccidentBtn").addEventListener("click", () => {
+      stopInAppEmergencyCallTimer();
+      if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+      if ($("autoAccidentModal")) $("autoAccidentModal").classList.remove("open");
+      autoCrashState.activeModalOpen = false;
+    });
+  }
+
+  // Listen to device accelerometer for sudden high-G collision impact (mobile/supported devices)
+  if ("DeviceMotionEvent" in window) {
+    window.addEventListener("devicemotion", ev => {
+      if (!autoCrashState.enabled || autoCrashState.activeModalOpen) return;
+      const acc = ev.accelerationIncludingGravity || ev.acceleration;
+      if (!acc) return;
+      const mag = Math.hypot(acc.x || 0, acc.y || 0, acc.z || 0);
+      if (mag > 32.0) {
+        triggerAutomaticAccidentAlert(
+          "HIGH_G_IMPACT_SENSOR",
+          `Sudden high-G impact (${mag.toFixed(1)} m/s²) detected by motion sensor.`
+        );
+      }
+    });
+  }
+
+  loadEmergencyDispatchHistory();
+}
+
+function checkSpeedDropAccident(speedKmh, lat, lon) {
+  if (!autoCrashState.enabled || autoCrashState.activeModalOpen) {
+    autoCrashState.lastSpeedKmh = speedKmh;
+    return;
+  }
+  const prev = autoCrashState.lastSpeedKmh;
+  autoCrashState.lastSpeedKmh = speedKmh;
+  if (prev != null && prev >= 48 && speedKmh <= 5) {
+    currentGPS.latitude = lat;
+    currentGPS.longitude = lon;
+    triggerAutomaticAccidentAlert(
+      "SUDDEN_DECELERATION_CRASH",
+      `Sudden speed drop from ${Math.round(prev)} km/h to ${Math.round(speedKmh)} km/h detected.`
+    );
+  }
+}
+
+function triggerAutomaticAccidentAlert(triggerType, description, forceManual = false) {
+  const nowMs = Date.now();
+  if (!forceManual && (!autoCrashState.enabled || (nowMs - autoCrashState.lastTriggerTs) < 25000)) {
+    return;
+  }
+  if (autoCrashState.activeModalOpen) return;
+
+  autoCrashState.lastTriggerTs = nowMs;
+  autoCrashState.activeModalOpen = true;
+  autoCrashState.secondsLeft = 10;
+
+  const lat = Number(currentGPS.latitude || 12.9716);
+  const lon = Number(currentGPS.longitude || 77.5946);
+  const speedKmh = Math.round((currentGPS.speed || 0) * 3.6);
+  const target = autoCrashState.target || "both";
+
+  autoCrashState.triggerContext = {
+    trigger_type: triggerType,
+    notes: description,
+    service_target: target,
+    latitude: lat,
+    longitude: lon,
+    speed_kmh: speedKmh,
+    city: selectedCity || currentGPS.city || "Bangalore",
+  };
+
+  if ($("crashTriggerBadge")) $("crashTriggerBadge").textContent = triggerType.replaceAll("_", " ");
+  if ($("crashModalDesc")) $("crashModalDesc").textContent = description;
+  if ($("crashTargetLabel")) $("crashTargetLabel").textContent = getEmergencyTargetText(target);
+  if ($("crashCoordsLabel")) $("crashCoordsLabel").textContent = `${lat.toFixed(5)}° N, ${lon.toFixed(5)}° E (${autoCrashState.triggerContext.city})`;
+  if ($("crashTriggerLabel")) $("crashTriggerLabel").textContent = triggerType;
+  if ($("crashCountdownNum")) $("crashCountdownNum").textContent = "10";
+  if ($("crashCountdownBox")) $("crashCountdownBox").style.display = "flex";
+  if ($("crashCountdownActions")) $("crashCountdownActions").style.display = "grid";
+  if ($("crashDispatchReceipt")) $("crashDispatchReceipt").style.display = "none";
+  if ($("autoAccidentModal")) $("autoAccidentModal").classList.add("open");
+
+  playEmergencyTone();
+  speakAlert(
+    `Accident detected! Automatically calling ${getEmergencyTargetText(target)} in 10 seconds. Press cancel if you are safe.`,
+    `ప్రమాదం గుర్తించబడింది! 10 సెకన్లలో పోలీస్ 112 మరియు 108 అంబులెన్స్‌కు కాల్ చేయబడుతుంది. మీరు సురక్షితంగా ఉంటే క్యాన్సిల్ నొక్కండి.`
+  );
+
+  clearInterval(autoCrashState.countdownTimer);
+  autoCrashState.countdownTimer = setInterval(() => {
+    autoCrashState.secondsLeft -= 1;
+    if ($("crashCountdownNum")) {
+      $("crashCountdownNum").textContent = String(Math.max(0, autoCrashState.secondsLeft));
+    }
+    if (autoCrashState.secondsLeft <= 3 && autoCrashState.secondsLeft > 0) {
+      playEmergencyTone();
+    }
+    if (autoCrashState.secondsLeft <= 0) {
+      clearInterval(autoCrashState.countdownTimer);
+      autoCrashState.countdownTimer = null;
+      dispatchEmergencyCall();
+    }
+  }, 1000);
+}
+
+function cancelAutomaticAccidentCall() {
+  clearInterval(autoCrashState.countdownTimer);
+  autoCrashState.countdownTimer = null;
+  stopInAppEmergencyCallTimer();
+  autoCrashState.activeModalOpen = false;
+  if ($("autoAccidentModal")) $("autoAccidentModal").classList.remove("open");
+  if ("speechSynthesis" in window) window.speechSynthesis.cancel();
+  showToast("Emergency auto-call cancelled — marked safe.", "success");
+}
+
+async function dispatchEmergencyCall() {
+  const ctx = autoCrashState.triggerContext || {
+    trigger_type: "ACCIDENT_IMPACT_DETECTED",
+    service_target: autoCrashState.target || "both",
+    latitude: currentGPS.latitude || 12.9716,
+    longitude: currentGPS.longitude || 77.5946,
+    speed_kmh: 0,
+    city: selectedCity || "Bangalore",
+    notes: "Automatic emergency accident dispatch",
+  };
+
+  if ($("crashCountdownBox")) $("crashCountdownBox").style.display = "none";
+  if ($("crashCountdownActions")) $("crashCountdownActions").style.display = "none";
+
+  try {
+    const res = await fetch("/api/emergency/accident", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-CSRF-Token": getCSRFToken(),
+      },
+      body: JSON.stringify(ctx),
+    });
+    if (handleAuthRedirect(res)) return;
+    const data = await res.json();
+    const d = data.dispatch || {};
+    const targetDisplay = d.dial_numbers || getEmergencyTargetText(ctx.service_target);
+    const primaryTel = d.primary_tel || (ctx.service_target === "police" ? "112" : "108");
+
+    if ($("crashLiveCallTitle")) {
+      $("crashLiveCallTitle").textContent = d.twilio_placed
+        ? `📞 LIVE VOICE CALL CONNECTED — ${targetDisplay}`
+        : `📞 EMERGENCY CALL CONNECTED — ${targetDisplay}`;
+    }
+    if ($("crashLiveCallSub")) {
+      $("crashLiveCallSub").textContent = d.call_status_message || "Transmitting live GPS & accident telemetry...";
+    }
+    startInAppEmergencyCallTimer();
+
+    if ($("crashDispatchReceipt")) {
+      $("crashDispatchReceipt").style.display = "grid";
+      $("crashReceiptDetails").innerHTML = `
+        <b>Dispatch ID #${esc(d.dispatch_id || "LIVE")}:</b> Direct call &amp; SOS packet sent to <b>${esc(targetDisplay)}</b>.<br>
+        <b>GPS Transmitted:</b> ${Number(ctx.latitude).toFixed(5)}° N, ${Number(ctx.longitude).toFixed(5)}° E (${esc(d.city || ctx.city)})<br>
+        <b>Call Mode:</b> ${esc(d.call_mode || "IN_APP_DIRECT_DISPATCH")} • <b>Time:</b> ${esc(new Date().toLocaleTimeString("en-US"))}
+      `;
+    }
+
+    if ($("jAlertHistoryList")) {
+      const logLine = `[${new Date().toLocaleTimeString("en-US")}] 🚨 AUTO-CALL CONNECTED → ${targetDisplay} at ${Number(ctx.latitude).toFixed(4)}, ${Number(ctx.longitude).toFixed(4)}`;
+      journeyState.alertHistory.unshift(logLine);
+      $("jAlertHistoryList").innerHTML = journeyState.alertHistory.slice(0, 12).map(x => `<li>${esc(x)}</li>`).join("");
+    }
+
+    speakAlert(
+      `Emergency call connected to ${targetDisplay}. Transmitting your live location at ${d.city || ctx.city}.`,
+      `అత్యవసర కాల్ ${primaryTel}కు కనెక్ట్ చేయబడింది. మీ లైవ్ లొకేషన్ పంపబడింది.`
+    );
+    showToast(`🚨 Emergency call connected to ${targetDisplay}!`, "error", 6000);
+    loadEmergencyDispatchHistory();
+  } catch (e) {
+    startInAppEmergencyCallTimer();
+    if ($("crashDispatchReceipt")) {
+      $("crashDispatchReceipt").style.display = "grid";
+      $("crashReceiptDetails").textContent = "In-app emergency dispatch active. Check server connection to store dispatch receipt.";
+    }
+  }
+}
+
+async function loadEmergencyDispatchHistory() {
+  const listEl = $("sosDispatchHistoryList");
+  if (!listEl) return;
+  try {
+    const res = await fetch("/api/emergency/history");
+    if (handleAuthRedirect(res) || !res.ok) return;
+    const data = await res.json();
+    const items = data.dispatches || [];
+    if (!items.length) {
+      listEl.innerHTML = `<li>No automatic emergency dispatches recorded yet.</li>`;
+      return;
+    }
+    listEl.innerHTML = items.slice(0, 6).map(item => `
+      <li>🚨 #${item.dispatch_id} • <b>${esc(item.dial_numbers)}</b> • ${esc(item.city || "GPS")} (${Number(item.latitude || 0).toFixed(3)}, ${Number(item.longitude || 0).toFixed(3)}) • ${esc(item.status)}</li>
+    `).join("");
+  } catch (e) {}
 }

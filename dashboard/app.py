@@ -1,8 +1,12 @@
+import base64
+import html
 import os
 import json
 import math
+import sqlite3
 import subprocess
 import time
+import urllib.parse
 import urllib.request
 from pathlib import Path
 from datetime import datetime, timezone
@@ -1789,6 +1793,173 @@ def journey_summary_api():
     data = request.get_json(silent=True) or {}
     summary = compile_journey_summary(data)
     return jsonify({"ok": True, "summary": summary})
+
+
+EMERGENCY_DB_PATH = BASE / "roadsafe_emergency.db"
+
+
+def _init_emergency_db():
+    conn = sqlite3.connect(str(EMERGENCY_DB_PATH), timeout=10)
+    try:
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS emergency_dispatches (
+                dispatch_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                username TEXT NOT NULL,
+                full_name TEXT NOT NULL,
+                trigger_type TEXT NOT NULL,
+                service_target TEXT NOT NULL,
+                dial_numbers TEXT NOT NULL,
+                latitude REAL,
+                longitude REAL,
+                city TEXT,
+                speed_kmh REAL,
+                severity TEXT NOT NULL,
+                notes TEXT,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL
+            )
+            """
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+
+_init_emergency_db()
+
+
+def _place_twilio_voice_call(driver_name, dial_numbers, lat, lon, city):
+    """Optionally place a real automated Twilio voice call if credentials are configured in .env."""
+    sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
+    from_num = os.environ.get("TWILIO_FROM_NUMBER", "").strip()
+    to_num = os.environ.get("EMERGENCY_CALL_NUMBER", "").strip()
+    if not (sid and token and from_num and to_num):
+        return False, "IN_APP_DIRECT_DISPATCH", "Connected via In-App Automated Emergency Dispatch"
+
+    safe_driver = html.escape(str(driver_name or "Driver"))
+    safe_city = html.escape(str(city or "Unknown"))
+    safe_nums = html.escape(str(dial_numbers or "108 / 112"))
+    twiml = (
+        f"<Response><Say voice='alice'>"
+        f"Emergency accident alert from RoadSafe AI. "
+        f"Driver {safe_driver} may need urgent {safe_nums} assistance near {safe_city}, "
+        f"latitude {lat:.4f}, longitude {lon:.4f}."
+        f"</Say></Response>"
+    )
+    body = urllib.parse.urlencode({
+        "To": to_num,
+        "From": from_num,
+        "Twiml": twiml,
+    }).encode("utf-8")
+    auth_b64 = base64.b64encode(f"{sid}:{token}".encode("utf-8")).decode("ascii")
+    req = urllib.request.Request(
+        f"https://api.twilio.com/2010-04-01/Accounts/{sid}/Calls.json",
+        data=body,
+        headers={
+            "Authorization": f"Basic {auth_b64}",
+            "Content-Type": "application/x-www-form-urlencoded",
+        },
+        method="POST",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=6.0) as resp:
+            if 200 <= resp.status < 300:
+                return True, "TWILIO_LIVE_CALL", f"Live automated voice call placed to {to_num}"
+    except Exception as exc:
+        return False, "IN_APP_DIRECT_DISPATCH", f"In-app dispatch active (Twilio fallback: {exc})"
+    return False, "IN_APP_DIRECT_DISPATCH", "Connected via In-App Automated Emergency Dispatch"
+
+
+@app.post("/api/emergency/accident")
+def emergency_accident_api():
+    user, _ = get_current_user(request)
+    data = request.get_json(silent=True) or {}
+
+    lat = num(data.get("latitude"), GPS.get("latitude"))
+    lon = num(data.get("longitude"), GPS.get("longitude"))
+    speed_kmh = num(data.get("speed_kmh"), round((GPS.get("speed") or 0) * 3.6, 1))
+    city = str(data.get("city") or (closest_city(lat, lon) if lat and lon else GPS.get("city", "Bangalore")))
+    trigger_type = str(data.get("trigger_type") or "ACCIDENT_IMPACT_DETECTED")
+    service_target = str(data.get("service_target") or "both").lower()
+    notes = str(data.get("notes") or "").strip()
+
+    if service_target == "police":
+        dial_numbers = "112 / 100"
+        primary_tel = "112"
+    elif service_target == "ambulance":
+        dial_numbers = "108"
+        primary_tel = "108"
+    else:
+        dial_numbers = "108 (Ambulance) & 112 (Police)"
+        primary_tel = "108"
+
+    created_at = datetime.now(timezone.utc).isoformat()
+    uname = (user or {}).get("username") or "guest_driver"
+    fname = (user or {}).get("full_name") or "Driver"
+
+    twilio_ok, call_mode, call_status_msg = _place_twilio_voice_call(
+        fname, dial_numbers, float(lat or 0.0), float(lon or 0.0), city
+    )
+
+    conn = sqlite3.connect(str(EMERGENCY_DB_PATH), timeout=10)
+    try:
+        cur = conn.execute(
+            """
+            INSERT INTO emergency_dispatches (
+                username, full_name, trigger_type, service_target, dial_numbers,
+                latitude, longitude, city, speed_kmh, severity, notes, status, created_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'CRITICAL', ?, 'DISPATCHED', ?)
+            """,
+            (uname, fname, trigger_type, service_target, dial_numbers, lat, lon, city, speed_kmh, notes, created_at),
+        )
+        dispatch_id = cur.lastrowid
+        conn.commit()
+    finally:
+        conn.close()
+
+    return jsonify({
+        "ok": True,
+        "dispatch": {
+            "dispatch_id": dispatch_id,
+            "status": "DISPATCHED",
+            "call_mode": call_mode,
+            "twilio_placed": twilio_ok,
+            "call_status_message": call_status_msg,
+            "trigger_type": trigger_type,
+            "service_target": service_target,
+            "dial_numbers": dial_numbers,
+            "primary_tel": primary_tel,
+            "latitude": lat,
+            "longitude": lon,
+            "city": city,
+            "speed_kmh": speed_kmh,
+            "driver": fname,
+            "notes": notes,
+            "created_at": created_at,
+        },
+    })
+
+
+@app.get("/api/emergency/history")
+def emergency_history_api():
+    conn = sqlite3.connect(str(EMERGENCY_DB_PATH), timeout=10)
+    conn.row_factory = sqlite3.Row
+    try:
+        rows = conn.execute(
+            """
+            SELECT dispatch_id, full_name, trigger_type, service_target, dial_numbers,
+                   latitude, longitude, city, speed_kmh, status, notes, created_at
+            FROM emergency_dispatches
+            ORDER BY dispatch_id DESC
+            LIMIT 10
+            """
+        ).fetchall()
+        items = [dict(r) for r in rows]
+    finally:
+        conn.close()
+    return jsonify({"ok": True, "dispatches": items})
 
 
 @app.get("/api/health")

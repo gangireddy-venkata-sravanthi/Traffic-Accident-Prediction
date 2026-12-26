@@ -5,3 +5,4 @@ __pycache__/
 .roadsafe_secret
 dashboard/.roadsafe_secret
 dashboard/roadsafe_auth.db
+dashboard/roadsafe_emergency.db
